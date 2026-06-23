@@ -153,7 +153,7 @@ async function main(): Promise<void> {
   if (!owner) {
     throw new Error(`No existe un usuario con email ${OWNER_EMAIL}`);
   }
-  const [tenant] = await db.select().from(tenants).where(eq(tenants.id, owner.tenantId)).limit(1);
+  const [tenant] = await db.select().from(tenants).where(eq(tenants.id, owner.tenantId!)).limit(1);
   if (!tenant) {
     throw new Error(`El usuario ${OWNER_EMAIL} no tiene un tenant asociado`);
   }
