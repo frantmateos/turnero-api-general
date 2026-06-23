@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
+    "db:tenant-migrate": "tsx src/db/tenant-migrate.ts",
     "db:backfill-indexes": "tsx src/db/backfill-indexes.ts",
     "db:seed": "tsx src/db/seed.ts",
     "db:seed-bulk": "tsx src/db/seed-demo-bulk.ts",
@@ -34,10 +35,7 @@
     "resend": "^6.14.0",
     "uuid": "^14.0.0"
   },
-  "pnpm": {
-    "allowBuilds": ["bcrypt", "esbuild"]
-  },
-  "devDependencies": {
+"devDependencies": {
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^25.9.3",
     "@typescript-eslint/eslint-plugin": "^8.61.0",
