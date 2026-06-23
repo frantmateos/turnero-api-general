@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Static } from '@sinclair/typebox';
 import { hashPassword, verifyPassword } from '../../lib/auth.js';
 import { AppError, Errors } from '../../lib/errors.js';
@@ -108,7 +109,7 @@ export async function forgotPassword(email: string): Promise<void> {
   const user = await findUserByEmail(email);
   if (!user || !user.active) return;
 
-  const resetToken = crypto.randomUUID();
+  const resetToken = randomUUID();
   const resetExpiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
   await updateUser(user.id, {
