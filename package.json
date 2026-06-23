@@ -33,9 +33,9 @@
     "fastify-plugin": "^6.0.0",
     "postgres": "^3.4.9",
     "resend": "^6.14.0",
-    "uuid": "^14.0.0"
+    "uuid": "^9.0.1"
   },
-"devDependencies": {
+  "devDependencies": {
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^25.9.3",
     "@typescript-eslint/eslint-plugin": "^8.61.0",
