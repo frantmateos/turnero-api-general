@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
+import * as nodeCrypto from 'node:crypto';
 
 // Store en memoria de refresh tokens. El refresh token entregado al cliente es
 // un valor opaco aleatorio (uuid) que actúa como clave de esta tabla; no es un
@@ -30,7 +30,7 @@ function purgeExpired(now: number): void {
 export function issueRefresh(userId: string): string {
   const now = Date.now();
   purgeExpired(now);
-  const token = uuidv4();
+  const token = nodeCrypto.randomUUID();
   store.set(token, { userId, expiresAt: now + REFRESH_TTL_MS });
   return token;
 }
@@ -45,7 +45,7 @@ export function rotateRefresh(token: string): { token: string; userId: string } 
     return null;
   }
   store.delete(token);
-  const next = uuidv4();
+  const next = nodeCrypto.randomUUID();
   store.set(next, { userId: entry.userId, expiresAt: now + REFRESH_TTL_MS });
   return { token: next, userId: entry.userId };
 }
