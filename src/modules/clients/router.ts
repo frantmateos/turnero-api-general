@@ -1,0 +1,58 @@
+import type { FastifyInstance } from 'fastify';
+import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import { requireTenantDb } from '../../lib/auth.js';
+import { tenantGuard } from '../../lib/guards.js';
+import { ErrorResponse, IdParam } from '../../lib/schemas.js';
+import {
+  ClientListResponse,
+  ClientProfileResponse,
+  ClientResponse,
+  CreateClientBody,
+  ListClientsQuery,
+  UpdateClientBody,
+} from './schema.js';
+import * as service from './service.js';
+
+export async function clientsRoutes(app: FastifyInstance): Promise<void> {
+  const r = app.withTypeProvider<TypeBoxTypeProvider>();
+
+  r.get(
+    '/clients',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: ListClientsQuery, response: { 200: ClientListResponse } },
+    },
+    async (req) => ({ data: await service.list(requireTenantDb(req), req.query.q) }),
+  );
+
+  r.post(
+    '/clients',
+    {
+      preHandler: tenantGuard,
+      schema: { body: CreateClientBody, response: { 200: ClientResponse } },
+    },
+    async (req) => ({ data: await service.create(requireTenantDb(req), req.body) }),
+  );
+
+  r.get(
+    '/clients/:id',
+    {
+      preHandler: tenantGuard,
+      schema: { params: IdParam, response: { 200: ClientProfileResponse, 404: ErrorResponse } },
+    },
+    async (req) => ({ data: await service.profile(requireTenantDb(req), req.params.id) }),
+  );
+
+  r.patch(
+    '/clients/:id',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: IdParam,
+        body: UpdateClientBody,
+        response: { 200: ClientResponse, 404: ErrorResponse },
+      },
+    },
+    async (req) => ({ data: await service.update(requireTenantDb(req), req.params.id, req.body) }),
+  );
+}

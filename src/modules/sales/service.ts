@@ -1,0 +1,104 @@
+import type { Static } from '@sinclair/typebox';
+import { Errors } from '../../lib/errors.js';
+import { toMoney } from '../../lib/money.js';
+import type { TenantDb } from '../../db/index.js';
+import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
+import * as repo from './repository.js';
+import type { CreateSaleBody, ListSalesQuery, RecordSalePaymentBody } from './schema.js';
+
+export function list(db: TenantDb, query: Static<typeof ListSalesQuery>) {
+  return repo.list(db, query);
+}
+
+export async function create(db: TenantDb, body: Static<typeof CreateSaleBody>) {
+  const [, product] = await Promise.all([
+    ensureCashRegisterOpenToday(db),
+    repo.findActiveProduct(db, body.productId),
+  ]);
+  if (!product || !product.active) {
+    throw Errors.notFound('Producto no encontrado', 'PRODUCT_NOT_FOUND');
+  }
+
+  const quantity = body.quantity ?? 1;
+  const unitPriceNum = Number(body.unitPrice ?? product.price);
+  const total = unitPriceNum * quantity;
+
+  let amountPaid = 0;
+  let paymentMethod: string | null = null;
+
+  if (body.paymentStatus === 'paid') {
+    if (!body.paymentMethod) {
+      throw Errors.badRequest('El método de pago es requerido', 'PAYMENT_METHOD_REQUIRED');
+    }
+    amountPaid = total;
+    paymentMethod = body.paymentMethod;
+  } else if (body.paymentStatus === 'partial') {
+    if (!body.paymentMethod) {
+      throw Errors.badRequest('El método de pago es requerido', 'PAYMENT_METHOD_REQUIRED');
+    }
+    const amount = Number(body.amountPaid ?? 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw Errors.badRequest('El monto abonado debe ser mayor a 0', 'INVALID_AMOUNT');
+    }
+    if (amount >= total) {
+      throw Errors.badRequest('El monto parcial debe ser menor al total', 'INVALID_AMOUNT');
+    }
+    amountPaid = amount;
+    paymentMethod = body.paymentMethod;
+  } else {
+    amountPaid = 0;
+    paymentMethod = null;
+  }
+
+  const saleId = await repo.createWithStock(db, {
+    productId: body.productId,
+    clientId: body.clientId ?? null,
+    quantity,
+    unitPrice: toMoney(unitPriceNum),
+    paymentStatus: body.paymentStatus,
+    amountPaid: toMoney(amountPaid),
+    paymentMethod,
+  });
+
+  if (!saleId) {
+    throw Errors.conflict('Stock insuficiente para la venta', 'INSUFFICIENT_STOCK');
+  }
+
+  const sale = await repo.findById(db, saleId);
+  return sale!;
+}
+
+export async function recordPayment(
+  db: TenantDb,
+  id: string,
+  body: Static<typeof RecordSalePaymentBody>,
+) {
+  const [, sale] = await Promise.all([ensureCashRegisterOpenToday(db), repo.findById(db, id)]);
+  if (!sale) throw Errors.notFound('Venta no encontrada', 'SALE_NOT_FOUND');
+  if (sale.paymentStatus === 'paid') {
+    throw Errors.conflict('La venta ya está pagada', 'SALE_ALREADY_PAID');
+  }
+
+  const amount = Number(body.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw Errors.badRequest('El monto debe ser mayor a 0', 'INVALID_AMOUNT');
+  }
+  const balance = Number(sale.pendingBalance);
+  if (amount > balance + 0.001) {
+    throw Errors.conflict('El monto excede el saldo pendiente', 'AMOUNT_EXCEEDS_BALANCE');
+  }
+
+  await repo.addPaymentAtomic(db, {
+    saleId: id,
+    amount: toMoney(amount),
+    method: body.method,
+    notes: body.notes ?? null,
+  });
+
+  const updated = await repo.findById(db, id);
+  return updated!;
+}
+
+export function pendingSales(db: TenantDb, opts?: { clientId?: string }) {
+  return repo.pendingSales(db, opts);
+}

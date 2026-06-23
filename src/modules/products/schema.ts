@@ -1,0 +1,35 @@
+import { Type } from '@sinclair/typebox';
+import { DataResponse, Money, Nullable } from '../../lib/schemas.js';
+
+export const Product = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  name: Type.String(),
+  brand: Nullable(Type.String()),
+  price: Money,
+  stock: Type.Integer(),
+  minStock: Type.Integer(),
+  active: Type.Boolean(),
+  lowStock: Type.Boolean(),
+});
+
+export const ProductListResponse = DataResponse(Type.Array(Product));
+export const ProductResponse = DataResponse(Product);
+
+export const CreateProductBody = Type.Object({
+  name: Type.String({ minLength: 1 }),
+  brand: Type.Optional(Nullable(Type.String())),
+  price: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
+  stock: Type.Optional(Type.Integer({ minimum: 0 })),
+  minStock: Type.Optional(Type.Integer({ minimum: 0 })),
+});
+
+export const UpdateProductBody = Type.Partial(
+  Type.Object({
+    name: Type.String({ minLength: 1 }),
+    brand: Nullable(Type.String()),
+    price: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
+    stock: Type.Integer({ minimum: 0 }),
+    minStock: Type.Integer({ minimum: 0 }),
+    active: Type.Boolean(),
+  }),
+);

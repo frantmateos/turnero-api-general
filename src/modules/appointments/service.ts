@@ -1,0 +1,213 @@
+import type { Static } from '@sinclair/typebox';
+import { Errors } from '../../lib/errors.js';
+import { toMoney } from '../../lib/money.js';
+import type { TenantDb } from '../../db/index.js';
+import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
+import { use as usePackage, release as releasePackage } from '../packages/service.js';
+import * as repo from './repository.js';
+import type {
+  CreateAppointmentBody,
+  ListAppointmentsQuery,
+  RecordPaymentBody,
+  UpdateAppointmentBody,
+} from './schema.js';
+
+async function getByIdFull(db: TenantDb, id: string) {
+  const [row, payments] = await Promise.all([
+    repo.findDetailed(db, id),
+    repo.paymentsForAppointment(db, id),
+  ]);
+  if (!row) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+  return { ...row, payments };
+}
+
+export async function list(db: TenantDb, query: Static<typeof ListAppointmentsQuery>) {
+  return repo.list(db, query);
+}
+
+export async function getById(db: TenantDb, id: string) {
+  return getByIdFull(db, id);
+}
+
+export async function create(db: TenantDb, body: Static<typeof CreateAppointmentBody>) {
+  const [treatment, employeeExists, pkg] = await Promise.all([
+    repo.treatmentInfo(db, body.treatmentId),
+    body.employeeId ? repo.employeeExists(db, body.employeeId) : Promise.resolve(true),
+    body.packageId ? repo.packageInfo(db, body.packageId) : Promise.resolve(null),
+  ]);
+
+  if (!treatment) throw Errors.notFound('Tratamiento no encontrado', 'TREATMENT_NOT_FOUND');
+
+  if (body.employeeId && !employeeExists) {
+    throw Errors.notFound('Empleada no encontrada', 'EMPLOYEE_NOT_FOUND');
+  }
+
+  if (body.packageId) {
+    if (!pkg) throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+    if (!pkg.active) throw Errors.conflict('El paquete no está activo', 'PACKAGE_INACTIVE');
+    if (pkg.usedSessions >= pkg.totalSessions) {
+      throw Errors.conflict('Este paquete ya no tiene sesiones disponibles', 'PACKAGE_EXHAUSTED');
+    }
+    const included = await repo.packageIncludesTreatment(db, body.packageId, body.treatmentId);
+    if (!included) {
+      throw Errors.conflict(
+        `El tratamiento elegido no está incluido en el paquete "${pkg.name}"`,
+        'TREATMENT_NOT_IN_PACKAGE',
+      );
+    }
+  }
+
+  const duration = body.durationMinutes ?? treatment.durationMinutes;
+  const start = new Date(body.datetime);
+  const end = new Date(start.getTime() + duration * 60_000);
+
+  if (await repo.hasOverlap(db, { room: body.room, start, end })) {
+    throw Errors.conflict('La camilla ya está ocupada en ese horario', 'APPOINTMENT_OVERLAP');
+  }
+
+  let paymentStatus: 'unpaid' | 'covered_by_package' = 'unpaid';
+  let price: string | null;
+  if (pkg) {
+    if (pkg.paymentMode === 'full_payment') {
+      paymentStatus = 'covered_by_package';
+      price = '0.00';
+    } else {
+      paymentStatus = 'unpaid';
+      price = treatment.price;
+    }
+  } else {
+    price = body.price != null ? toMoney(body.price) : treatment.price;
+  }
+
+  const created = await repo.create(db, {
+    clientId: body.clientId ?? null,
+    treatmentId: body.treatmentId,
+    employeeId: body.employeeId ?? null,
+    packageId: body.packageId ?? null,
+    room: body.room,
+    datetime: start,
+    durationMinutes: duration,
+    attendance: 'expected',
+    paymentStatus,
+    amountPaid: '0',
+    price,
+    notes: body.notes ?? null,
+  });
+
+  return getByIdFull(db, created.id);
+}
+
+export async function update(db: TenantDb, id: string, body: Static<typeof UpdateAppointmentBody>) {
+  const [existing, employeeExists] = await Promise.all([
+    repo.findRaw(db, id),
+    body.employeeId ? repo.employeeExists(db, body.employeeId) : Promise.resolve(true),
+  ]);
+  if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+
+  if (body.employeeId && !employeeExists) {
+    throw Errors.notFound('Empleada no encontrada', 'EMPLOYEE_NOT_FOUND');
+  }
+
+  if (body.datetime || body.room !== undefined) {
+    const start = body.datetime ? new Date(body.datetime) : existing.datetime;
+    const end = new Date(start.getTime() + existing.durationMinutes * 60_000);
+    const room = body.room ?? existing.room;
+    if (await repo.hasOverlap(db, { room, start, end, excludeId: id })) {
+      throw Errors.conflict('La camilla ya está ocupada en ese horario', 'APPOINTMENT_OVERLAP');
+    }
+  }
+
+  await repo.update(db, id, {
+    ...(body.datetime ? { datetime: new Date(body.datetime) } : {}),
+    ...(body.room !== undefined ? { room: body.room } : {}),
+    ...(body.employeeId ? { employeeId: body.employeeId } : {}),
+    ...(body.notes !== undefined ? { notes: body.notes } : {}),
+  });
+
+  return getByIdFull(db, id);
+}
+
+export async function updateAttendance(
+  db: TenantDb,
+  id: string,
+  attendance: 'present' | 'absent',
+) {
+  const existing = await repo.findRaw(db, id);
+  if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+
+  const now = new Date();
+  const diff = existing.datetime.getTime() - now.getTime();
+  if (diff > 30 * 60_000) {
+    throw Errors.badRequest(
+      'No se puede registrar asistencia de un turno muy futuro',
+      'APPOINTMENT_TOO_FUTURE',
+    );
+  }
+
+  if (attendance === 'present' && existing.attendance !== 'present' && existing.packageId) {
+    try {
+      await usePackage(db, existing.packageId);
+    } catch {
+      // Package exhausted: mark present anyway without blocking
+    }
+  }
+
+  if (attendance === 'absent' && existing.attendance === 'present' && existing.packageId) {
+    await releasePackage(db, existing.packageId);
+  }
+
+  await repo.setAttendance(db, id, attendance);
+  return getByIdFull(db, id);
+}
+
+export async function recordPayment(
+  db: TenantDb,
+  id: string,
+  body: Static<typeof RecordPaymentBody>,
+) {
+  const [, existing] = await Promise.all([ensureCashRegisterOpenToday(db), repo.findRaw(db, id)]);
+  if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+
+  if (existing.paymentStatus === 'covered_by_package') {
+    throw Errors.conflict(
+      'El turno está cubierto por un paquete',
+      'APPOINTMENT_COVERED_BY_PACKAGE',
+    );
+  }
+  if (existing.price == null) {
+    throw Errors.conflict('El turno no tiene precio asignado', 'APPOINTMENT_NO_PRICE');
+  }
+
+  const amount = Number(body.amount);
+  if (amount <= 0) throw Errors.badRequest('El monto debe ser mayor a 0', 'INVALID_AMOUNT');
+
+  const balance = Number(existing.price) - Number(existing.amountPaid);
+  if (amount > balance + 0.001) {
+    throw Errors.conflict('El monto excede el saldo pendiente', 'AMOUNT_EXCEEDS_BALANCE');
+  }
+
+  await repo.addPaymentAtomic(db, {
+    appointmentId: id,
+    amount,
+    method: body.method,
+    notes: body.notes ?? null,
+  });
+
+  return getByIdFull(db, id);
+}
+
+export async function deleteAppointment(db: TenantDb, id: string): Promise<void> {
+  const row = await repo.remove(db, id);
+  if (row) return;
+
+  const existing = await repo.findRaw(db, id);
+  if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+  throw Errors.conflict(
+    'Solo se pueden eliminar turnos esperados sin cobro registrado',
+    'APPOINTMENT_NOT_DELETABLE',
+  );
+}
+
+export async function pendingPayments(db: TenantDb, clientId?: string) {
+  return repo.pendingPayments(db, clientId ? { clientId } : {});
+}

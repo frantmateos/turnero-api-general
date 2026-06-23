@@ -1,0 +1,277 @@
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { dateRange, dayRange } from '../../lib/date-range.js';
+import type { TenantDb } from '../../db/index.js';
+import {
+  appointmentPayments,
+  appointments,
+  clients,
+  employees,
+  packageTreatments,
+  packages,
+  treatments,
+  type Appointment,
+  type AppointmentPayment,
+} from '../../db/tenant/schema.js';
+
+type NewAppointment = typeof appointments.$inferInsert;
+type NewPayment = typeof appointmentPayments.$inferInsert;
+
+const appointmentSelection = {
+  id: appointments.id,
+  datetime: appointments.datetime,
+  durationMinutes: appointments.durationMinutes,
+  room: appointments.room,
+  attendance: sql<'expected' | 'present' | 'absent'>`${appointments.attendance}`,
+  paymentStatus: sql<'unpaid' | 'partial' | 'paid' | 'covered_by_package'>`${appointments.paymentStatus}`,
+  amountPaid: appointments.amountPaid,
+  pendingBalance: sql<string>`CASE
+    WHEN ${appointments.paymentStatus} = 'covered_by_package' THEN '0'
+    WHEN ${appointments.price} IS NULL THEN '0'
+    ELSE GREATEST(0, ${appointments.price} - ${appointments.amountPaid})::text
+  END`,
+  price: appointments.price,
+  notes: appointments.notes,
+  packageId: appointments.packageId,
+  clientId: appointments.clientId,
+  clientFirstName: clients.firstName,
+  clientLastName: clients.lastName,
+  treatmentId: appointments.treatmentId,
+  treatmentName: treatments.name,
+  employeeId: appointments.employeeId,
+  employeeName: employees.firstName,
+  employeeColor: employees.color,
+};
+
+function baseSelect(db: TenantDb) {
+  return db
+    .select(appointmentSelection)
+    .from(appointments)
+    .leftJoin(clients, eq(clients.id, appointments.clientId))
+    .leftJoin(treatments, eq(treatments.id, appointments.treatmentId))
+    .leftJoin(employees, eq(employees.id, appointments.employeeId));
+}
+
+export function list(db: TenantDb, filters: { date?: string; from?: string; to?: string }) {
+  const conds: SQL[] = [];
+  if (filters.date) conds.push(...dayRange(appointments.datetime, filters.date));
+  conds.push(...dateRange(appointments.datetime, filters.from, filters.to));
+
+  const query = baseSelect(db);
+  return (conds.length ? query.where(and(...conds)) : query).orderBy(appointments.datetime);
+}
+
+export async function findDetailed(db: TenantDb, id: string) {
+  const [row] = await baseSelect(db).where(eq(appointments.id, id)).limit(1);
+  return row;
+}
+
+export async function findRaw(db: TenantDb, id: string): Promise<Appointment | undefined> {
+  const [row] = await db.select().from(appointments).where(eq(appointments.id, id)).limit(1);
+  return row;
+}
+
+export function paymentsForAppointments(db: TenantDb, appointmentIds: string[]) {
+  if (appointmentIds.length === 0) return Promise.resolve([] as AppointmentPayment[]);
+  return db
+    .select()
+    .from(appointmentPayments)
+    .where(inArray(appointmentPayments.appointmentId, appointmentIds))
+    .orderBy(appointmentPayments.date);
+}
+
+export function paymentsForAppointment(db: TenantDb, appointmentId: string) {
+  return db
+    .select()
+    .from(appointmentPayments)
+    .where(eq(appointmentPayments.appointmentId, appointmentId))
+    .orderBy(appointmentPayments.date);
+}
+
+export async function create(db: TenantDb, data: NewAppointment): Promise<Appointment> {
+  const [row] = await db.insert(appointments).values(data).returning();
+  return row!;
+}
+
+export async function update(
+  db: TenantDb,
+  id: string,
+  data: Partial<NewAppointment>,
+): Promise<Appointment | undefined> {
+  const [row] = await db
+    .update(appointments)
+    .set(data)
+    .where(eq(appointments.id, id))
+    .returning();
+  return row;
+}
+
+export async function setAttendance(
+  db: TenantDb,
+  id: string,
+  attendance: string,
+): Promise<Appointment | undefined> {
+  const [row] = await db
+    .update(appointments)
+    .set({ attendance })
+    .where(eq(appointments.id, id))
+    .returning();
+  return row;
+}
+
+export async function remove(db: TenantDb, id: string): Promise<Appointment | undefined> {
+  const [row] = await db
+    .delete(appointments)
+    .where(
+      and(
+        eq(appointments.id, id),
+        eq(appointments.attendance, 'expected'),
+        sql`${appointments.amountPaid} = 0`,
+      ),
+    )
+    .returning();
+  return row;
+}
+
+// Detects room overlap: an existing appointment (not absent) in the same room
+// whose range [start, end) crosses [start, end).
+export async function hasOverlap(
+  db: TenantDb,
+  params: { room: number; start: Date; end: Date; excludeId?: string },
+): Promise<boolean> {
+  const conds: SQL[] = [
+    eq(appointments.room, params.room),
+    ne(appointments.attendance, 'absent'),
+    sql`${appointments.datetime} < ${params.end.toISOString()}`,
+    sql`${appointments.datetime} + make_interval(mins => ${appointments.durationMinutes}) > ${params.start.toISOString()}`,
+  ];
+  if (params.excludeId) conds.push(ne(appointments.id, params.excludeId));
+
+  const [row] = await db
+    .select({ id: appointments.id })
+    .from(appointments)
+    .where(and(...conds))
+    .limit(1);
+  return Boolean(row);
+}
+
+// Atomically inserts payment and syncs amountPaid + paymentStatus.
+export async function addPaymentAtomic(
+  db: TenantDb,
+  data: { appointmentId: string; amount: number; method: string; notes?: string | null },
+): Promise<Appointment> {
+  const amountStr = String(data.amount);
+  return db.transaction(async (tx) => {
+    await tx.insert(appointmentPayments).values({
+      appointmentId: data.appointmentId,
+      amount: amountStr,
+      method: data.method,
+      notes: data.notes ?? null,
+    } as NewPayment);
+
+    const [updated] = await tx
+      .update(appointments)
+      .set({
+        amountPaid: sql`${appointments.amountPaid} + ${amountStr}::numeric`,
+        paymentStatus: sql`CASE
+          WHEN ${appointments.price} IS NULL THEN ${appointments.paymentStatus}
+          WHEN ${appointments.amountPaid} + ${amountStr}::numeric >= ${appointments.price} THEN 'paid'
+          ELSE 'partial'
+        END`,
+      })
+      .where(eq(appointments.id, data.appointmentId))
+      .returning();
+
+    return updated!;
+  });
+}
+
+// Appointments with attendance=present and pending/partial payment.
+export async function pendingPayments(
+  db: TenantDb,
+  filters: { clientId?: string } = {},
+) {
+  const conds: SQL[] = [
+    eq(appointments.attendance, 'present'),
+    inArray(appointments.paymentStatus, ['unpaid', 'partial']),
+  ];
+  if (filters.clientId) conds.push(eq(appointments.clientId, filters.clientId));
+
+  return db
+    .select({
+      id: appointments.id,
+      datetime: appointments.datetime,
+      price: appointments.price,
+      amountPaid: appointments.amountPaid,
+      pendingBalance: sql<string>`GREATEST(0, ${appointments.price} - ${appointments.amountPaid})::text`,
+      paymentStatus: sql<'unpaid' | 'partial'>`${appointments.paymentStatus}`,
+      clientId: appointments.clientId,
+      clientFirstName: clients.firstName,
+      clientLastName: clients.lastName,
+      clientPhone: clients.phone,
+      treatmentName: treatments.name,
+      employeeName: employees.firstName,
+    })
+    .from(appointments)
+    .leftJoin(clients, eq(clients.id, appointments.clientId))
+    .leftJoin(treatments, eq(treatments.id, appointments.treatmentId))
+    .leftJoin(employees, eq(employees.id, appointments.employeeId))
+    .where(and(...conds))
+    .orderBy(appointments.datetime);
+}
+
+export async function treatmentInfo(db: TenantDb, id: string) {
+  const [row] = await db
+    .select({
+      id: treatments.id,
+      price: treatments.price,
+      durationMinutes: treatments.durationMinutes,
+    })
+    .from(treatments)
+    .where(eq(treatments.id, id))
+    .limit(1);
+  return row;
+}
+
+export async function employeeExists(db: TenantDb, id: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: employees.id })
+    .from(employees)
+    .where(eq(employees.id, id))
+    .limit(1);
+  return Boolean(row);
+}
+
+export async function packageInfo(db: TenantDb, id: string) {
+  const [row] = await db
+    .select({
+      id: packages.id,
+      name: packages.name,
+      active: packages.active,
+      paymentMode: packages.paymentMode,
+      usedSessions: packages.usedSessions,
+      totalSessions: packages.totalSessions,
+    })
+    .from(packages)
+    .where(eq(packages.id, id))
+    .limit(1);
+  return row;
+}
+
+export async function packageIncludesTreatment(
+  db: TenantDb,
+  packageId: string,
+  treatmentId: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: packageTreatments.id })
+    .from(packageTreatments)
+    .where(
+      and(
+        eq(packageTreatments.packageId, packageId),
+        eq(packageTreatments.treatmentId, treatmentId),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}

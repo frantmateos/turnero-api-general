@@ -1,0 +1,43 @@
+import type { Static } from '@sinclair/typebox';
+import { Errors } from '../../lib/errors.js';
+import type { TenantDb } from '../../db/index.js';
+import type { Client } from '../../db/tenant/schema.js';
+import * as repo from './repository.js';
+import * as packagesService from '../packages/service.js';
+import type { CreateClientBody, UpdateClientBody } from './schema.js';
+
+export function list(db: TenantDb, q?: string): Promise<Client[]> {
+  return repo.search(db, q);
+}
+
+export function create(db: TenantDb, data: Static<typeof CreateClientBody>): Promise<Client> {
+  return repo.create(db, data);
+}
+
+export async function update(
+  db: TenantDb,
+  id: string,
+  data: Static<typeof UpdateClientBody>,
+): Promise<Client> {
+  const row = await repo.update(db, id, data);
+  if (!row) throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
+  return row;
+}
+
+export async function profile(db: TenantDb, id: string) {
+  const client = await repo.findById(db, id);
+  if (!client) throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
+
+  const [pkgs, appointments, sales] = await Promise.all([
+    packagesService.listByClient(db, id),
+    repo.recentAppointments(db, id, 20),
+    repo.recentSales(db, id, 10),
+  ]);
+
+  return {
+    client,
+    activePackages: pkgs.filter((p) => p.active),
+    recentAppointments: appointments,
+    recentSales: sales,
+  };
+}

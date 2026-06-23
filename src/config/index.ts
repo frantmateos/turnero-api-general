@@ -1,0 +1,54 @@
+import 'dotenv/config';
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value || value.trim() === '') {
+    throw new Error(`Falta variable de entorno requerida: ${name}`);
+  }
+  return value;
+}
+
+function optional(name: string): string | undefined {
+  const value = process.env[name];
+  return value && value.trim() !== '' ? value : undefined;
+}
+
+const nodeEnv = process.env.NODE_ENV ?? 'development';
+
+const EXAMPLE_JWT_SECRET = 'cambiar_por_secreto_largo_de_al_menos_32_chars';
+const MIN_JWT_SECRET_LENGTH = 32;
+
+function validatedJwtSecret(): string {
+  const secret = required('JWT_SECRET');
+  if (secret === EXAMPLE_JWT_SECRET) {
+    throw new Error('JWT_SECRET es el valor de ejemplo: usá un secreto aleatorio propio');
+  }
+  if (secret.length < MIN_JWT_SECRET_LENGTH) {
+    throw new Error(`JWT_SECRET debe tener al menos ${MIN_JWT_SECRET_LENGTH} caracteres`);
+  }
+  return secret;
+}
+
+const corsOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
+
+if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(corsOrigin)) {
+  console.warn(`[config] CORS_ORIGIN apunta a localhost en producción: ${corsOrigin}`);
+}
+
+export const config = {
+  databaseUrl: required('DATABASE_URL'),
+  jwtSecret: validatedJwtSecret(),
+  nodeEnv,
+  port: Number(process.env.PORT ?? 3001),
+  corsOrigin,
+  appUrl: process.env.APP_URL ?? 'http://localhost:3000',
+  // Email (Resend) — opcional en dev, requerido en prod
+  resendApiKey: optional('RESEND_API_KEY'),
+  emailFrom: process.env.EMAIL_FROM ?? 'noreply@kangu.com',
+  // Google OAuth — opcional
+  googleClientId: optional('GOOGLE_CLIENT_ID'),
+  googleClientSecret: optional('GOOGLE_CLIENT_SECRET'),
+} as const;
+
+export const isDev = config.nodeEnv === 'development';
+export const isProd = config.nodeEnv === 'production';

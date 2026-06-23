@@ -1,0 +1,67 @@
+import type { FastifyInstance } from 'fastify';
+import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import { requireTenantDb } from '../../lib/auth.js';
+import { tenantGuard } from '../../lib/guards.js';
+import { ErrorResponse } from '../../lib/schemas.js';
+import {
+  CreateSaleBody,
+  ListSalesQuery,
+  PendingSalesResponse,
+  RecordSalePaymentBody,
+  SaleIdParam,
+  SaleListResponse,
+  SaleResponse,
+} from './schema.js';
+import * as service from './service.js';
+
+export async function salesRoutes(app: FastifyInstance): Promise<void> {
+  const r = app.withTypeProvider<TypeBoxTypeProvider>();
+
+  r.get(
+    '/sales',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: ListSalesQuery, response: { 200: SaleListResponse } },
+    },
+    async (req) => ({ data: await service.list(requireTenantDb(req), req.query) }),
+  );
+
+  // Registered before any parameterized route to avoid collisions.
+  r.get(
+    '/sales/pending',
+    { preHandler: tenantGuard, schema: { response: { 200: PendingSalesResponse } } },
+    async (req) => ({ data: await service.pendingSales(requireTenantDb(req)) }),
+  );
+
+  r.post(
+    '/sales',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        body: CreateSaleBody,
+        response: { 200: SaleResponse, 400: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse },
+      },
+    },
+    async (req) => ({ data: await service.create(requireTenantDb(req), req.body) }),
+  );
+
+  r.patch(
+    '/sales/:id/payment',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: SaleIdParam,
+        body: RecordSalePaymentBody,
+        response: {
+          200: SaleResponse,
+          400: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
+      },
+    },
+    async (req) => ({
+      data: await service.recordPayment(requireTenantDb(req), req.params.id, req.body),
+    }),
+  );
+}
