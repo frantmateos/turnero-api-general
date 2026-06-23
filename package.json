@@ -34,6 +34,9 @@
     "resend": "^6.14.0",
     "uuid": "^14.0.0"
   },
+  "pnpm": {
+    "allowBuilds": ["bcrypt", "esbuild"]
+  },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^25.9.3",
