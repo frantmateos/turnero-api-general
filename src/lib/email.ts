@@ -69,53 +69,7 @@ async function sendEmail(to: string, subject: string, html: string): Promise<voi
   await resend.emails.send({ from: config.emailFrom, to, subject, html });
 }
 
-// ─── Email 1: Verificación de email ──────────────────────────────────────────
-
-export async function sendVerificationEmail(
-  email: string,
-  token: string,
-  businessName: string,
-): Promise<void> {
-  const link = `${config.appUrl}/verificar-email?token=${token}`;
-  await sendEmail(
-    email,
-    'Verificá tu cuenta en Kangu',
-    template(`
-      ${h2('¡Bienvenido a Kangu!')}
-      ${p(`Tu consultorio <strong>${businessName}</strong> está listo. Solo falta verificar tu email para empezar a usarlo.`)}
-      ${btn(link, 'Verificar mi email')}
-      ${small('Este link expira en <strong>24 horas</strong>. Si no creaste una cuenta, ignorá este mensaje.')}
-    `),
-  );
-}
-
-// ─── Email 2: Bienvenida (después de verificar) ───────────────────────────────
-
-export async function sendWelcomeEmail(
-  email: string,
-  firstName: string,
-  tenantId: string,
-): Promise<void> {
-  const link = `${config.appUrl}/${tenantId}/agenda`;
-  await sendEmail(
-    email,
-    '¡Tu consultorio está activo!',
-    template(`
-      ${h2(`¡Todo listo, ${firstName}!`)}
-      ${p('Tu email fue verificado y tu consultorio ya está activo. Tenés <strong>14 días de prueba gratis</strong> para explorar todo.')}
-      ${p('Te recomendamos empezar por:')}
-      <ul style="color:#555;font-size:15px;line-height:2;padding-left:20px;margin:0 0 8px;">
-        <li>Cargar tus <strong>empleadas</strong></li>
-        <li>Agregar tus <strong>tratamientos</strong> con precios</li>
-        <li>Configurar la cantidad de <strong>camillas</strong></li>
-        <li>¡Crear tu primer turno!</li>
-      </ul>
-      ${btn(link, 'Ir a mi consultorio →')}
-    `),
-  );
-}
-
-// ─── Email 3: Recuperar contraseña ───────────────────────────────────────────
+// ─── Email 1: Recuperar contraseña ───────────────────────────────────────────
 
 export async function sendPasswordResetEmail(email: string, token: string): Promise<void> {
   const link = `${config.appUrl}/recuperar-contrasena?token=${token}`;

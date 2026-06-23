@@ -52,23 +52,15 @@ export const RegisterTenantBody = Type.Object({
 
 export const RegisterResponse = DataResponse(
   Type.Object({
-    message: Type.String(),
+    accessToken: Type.String(),
+    refreshToken: Type.String(),
+    token: Type.String(),
+    user: UserPublic,
+    tenantId: Type.String({ format: 'uuid' }),
   }),
 );
 
 export const MeResponse = DataResponse(UserPublic);
-
-export const VerifyEmailParams = Type.Object({
-  token: Type.String({ minLength: 1 }),
-});
-
-export const VerifyEmailResponse = DataResponse(
-  Type.Object({
-    accessToken: Type.String(),
-    refreshToken: Type.String(),
-    tenantId: Type.String({ format: 'uuid' }),
-  }),
-);
 
 export const ForgotPasswordBody = Type.Object({
   email: Type.String({ format: 'email' }),
@@ -83,8 +75,3 @@ export const ResetPasswordBody = Type.Object({
 
 export const ResetPasswordResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
 
-export const ResendVerificationBody = Type.Object({
-  email: Type.String({ format: 'email' }),
-});
-
-export const ResendVerificationResponse = DataResponse(Type.Object({ message: Type.String() }));

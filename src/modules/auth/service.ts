@@ -1,29 +1,23 @@
-import crypto from 'crypto';
 import type { Static } from '@sinclair/typebox';
 import { hashPassword, verifyPassword } from '../../lib/auth.js';
 import { AppError, Errors } from '../../lib/errors.js';
-import { sendVerificationEmail, sendPasswordResetEmail } from '../../lib/email.js';
+import { sendPasswordResetEmail } from '../../lib/email.js';
 import {
   generateUniqueSlug,
   schemaNameFor,
   applyTenantSchemaDdl,
 } from '../../lib/tenant-provisioning.js';
 import { revokeRefresh, rotateRefresh, revokeAllForUser } from '../../lib/token-store.js';
-import { lookupTenantById } from '../../lib/tenant.js';
 import { eq } from 'drizzle-orm';
 import { db, sql } from '../../db/index.js';
 import { tenants, users, type User } from '../../db/global/schema.js';
 import {
   findUserByEmail,
   findUserById,
-  findUserByEmailVerificationToken,
   findUserByPasswordResetToken,
   updateUser,
 } from './repository.js';
 import type { RegisterTenantBody } from './schema.js';
-
-const resendCooldown = new Map<string, number>();
-const RESEND_COOLDOWN_MS = 60_000;
 
 export async function login(email: string, password: string): Promise<User> {
   const user = await findUserByEmail(email);
@@ -42,7 +36,7 @@ export async function login(email: string, password: string): Promise<User> {
 
 export async function registerTenant(
   data: Static<typeof RegisterTenantBody>,
-): Promise<{ message: string }> {
+): Promise<{ user: User; tenantId: string }> {
   const { businessName, email, password, firstName, lastName } = data;
 
   const existingUser = await findUserByEmail(email);
@@ -59,8 +53,8 @@ export async function registerTenant(
   }
   await sql.unsafe(`CREATE SCHEMA "${schemaName}"`);
 
-  const emailVerificationToken = crypto.randomUUID();
-  const emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  let createdUser: User;
+  let tenantId: string;
 
   try {
     const passwordHash = await hashPassword(password);
@@ -83,18 +77,22 @@ export async function registerTenant(
         .where(eq(tenants.slug, slug))
         .limit(1);
 
-      await tx.insert(users).values({
-        tenantId: tenant!.id,
-        email,
-        passwordHash,
-        role: 'owner',
-        firstName,
-        lastName,
-        active: true,
-        emailVerified: false,
-        emailVerificationToken,
-        emailVerificationExpiresAt,
-      });
+      const [user] = await tx
+        .insert(users)
+        .values({
+          tenantId: tenant!.id,
+          email,
+          passwordHash,
+          role: 'owner',
+          firstName,
+          lastName,
+          active: true,
+          emailVerified: true,
+        })
+        .returning();
+
+      createdUser = user!;
+      tenantId = tenant!.id;
     });
 
     await applyTenantSchemaDdl(schemaName);
@@ -103,30 +101,7 @@ export async function registerTenant(
     throw err;
   }
 
-  await sendVerificationEmail(email, emailVerificationToken, businessName).catch((emailErr) => {
-    console.error('[auth] Error enviando email de verificación:', emailErr);
-  });
-
-  return { message: 'Cuenta creada. Revisá tu email para verificarla.' };
-}
-
-export async function verifyEmail(token: string): Promise<{ user: User; tenantId: string }> {
-  const user = await findUserByEmailVerificationToken(token);
-  if (!user) {
-    throw new AppError(404, 'TOKEN_NOT_FOUND', 'Link de verificación inválido');
-  }
-  if (!user.emailVerificationExpiresAt || user.emailVerificationExpiresAt < new Date()) {
-    throw new AppError(410, 'TOKEN_EXPIRED', 'El link de verificación expiró. Pedí uno nuevo.');
-  }
-  const updated = await updateUser(user.id, {
-    emailVerified: true,
-    emailVerificationToken: null,
-    emailVerificationExpiresAt: null,
-  });
-  if (!updated.tenantId) {
-    throw new AppError(500, 'USER_WITHOUT_TENANT', 'El usuario no tiene consultorio asociado');
-  }
-  return { user: updated, tenantId: updated.tenantId };
+  return { user: createdUser!, tenantId: tenantId! };
 }
 
 export async function forgotPassword(email: string): Promise<void> {
@@ -163,27 +138,6 @@ export async function resetPassword(token: string, newPassword: string): Promise
   revokeAllForUser(user.id);
 }
 
-export async function resendVerification(email: string): Promise<void> {
-  const lastSent = resendCooldown.get(email);
-  if (lastSent && Date.now() - lastSent < RESEND_COOLDOWN_MS) {
-    throw new AppError(429, 'RESEND_COOLDOWN', 'Esperá un minuto antes de reenviar el email');
-  }
-
-  const user = await findUserByEmail(email);
-  if (!user || user.emailVerified) return;
-
-  const emailVerificationToken = crypto.randomUUID();
-  const emailVerificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  await updateUser(user.id, { emailVerificationToken, emailVerificationExpiresAt });
-
-  const tenant = user.tenantId ? await lookupTenantById(user.tenantId) : null;
-  const businessName = tenant?.name ?? email;
-
-  resendCooldown.set(email, Date.now());
-  await sendVerificationEmail(email, emailVerificationToken, businessName).catch((err) => {
-    console.error('[auth] Error reenviando email de verificación:', err);
-  });
-}
 
 export async function getMe(userId: string): Promise<User> {
   const user = await findUserById(userId);

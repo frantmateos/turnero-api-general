@@ -3,7 +3,6 @@ import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { authenticate } from '../../lib/auth.js';
 import { AppError } from '../../lib/errors.js';
 import { issueRefresh } from '../../lib/token-store.js';
-import { sendWelcomeEmail } from '../../lib/email.js';
 import { ErrorResponse } from '../../lib/schemas.js';
 import type { User } from '../../db/global/schema.js';
 import {
@@ -13,9 +12,7 @@ import {
   forgotPassword,
   refreshSession,
   registerTenant,
-  resendVerification,
   resetPassword,
-  verifyEmail,
 } from './service.js';
 import {
   ForgotPasswordBody,
@@ -29,12 +26,8 @@ import {
   RefreshResponse,
   RegisterTenantBody,
   RegisterResponse,
-  ResendVerificationBody,
-  ResendVerificationResponse,
   ResetPasswordBody,
   ResetPasswordResponse,
-  VerifyEmailParams,
-  VerifyEmailResponse,
 } from './schema.js';
 
 function toPublic(user: User) {
@@ -88,32 +81,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       config: { rateLimit: { max: 3, timeWindow: '1 hour' } },
       schema: { body: RegisterTenantBody, response: { 200: RegisterResponse, 409: ErrorResponse } },
     },
-    async (req) => {
-      const result = await registerTenant(req.body);
-      return { data: result };
-    },
-  );
-
-  r.get(
-    '/auth/verify-email/:token',
-    {
-      schema: {
-        params: VerifyEmailParams,
-        response: {
-          200: VerifyEmailResponse,
-          404: ErrorResponse,
-          410: ErrorResponse,
-        },
-      },
-    },
     async (req, reply) => {
-      const { user, tenantId } = await verifyEmail(req.params.token);
+      const { user, tenantId } = await registerTenant(req.body);
       const accessToken = await signAccess(reply, user);
       const refreshToken = issueRefresh(user.id);
-      sendWelcomeEmail(user.email, user.firstName, tenantId).catch((err) => {
-        console.error('[auth] Error enviando email de bienvenida:', err);
-      });
-      return { data: { accessToken, refreshToken, tenantId } };
+      return { data: { accessToken, refreshToken, token: accessToken, user: toPublic(user), tenantId } };
     },
   );
 
@@ -143,21 +115,6 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       await resetPassword(req.body.token, req.body.newPassword);
       return { data: { ok: true } };
-    },
-  );
-
-  r.post(
-    '/auth/resend-verification',
-    {
-      config: { rateLimit: { max: 5, timeWindow: '5 minutes' } },
-      schema: {
-        body: ResendVerificationBody,
-        response: { 200: ResendVerificationResponse, 429: ErrorResponse },
-      },
-    },
-    async (req) => {
-      await resendVerification(req.body.email);
-      return { data: { message: 'Si ese email existe y no está verificado, te reenviamos el link.' } };
     },
   );
 

@@ -12,15 +12,6 @@ export async function findUserById(id: string): Promise<User | undefined> {
   return user;
 }
 
-export async function findUserByEmailVerificationToken(token: string): Promise<User | undefined> {
-  const [user] = await db
-    .select()
-    .from(users)
-    .where(eq(users.emailVerificationToken, token))
-    .limit(1);
-  return user;
-}
-
 export async function findUserByPasswordResetToken(token: string): Promise<User | undefined> {
   const [user] = await db
     .select()
