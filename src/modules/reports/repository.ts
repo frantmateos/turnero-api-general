@@ -74,7 +74,7 @@ export function employeeRanking(db: TenantDb, range: Range) {
     .from(appointments)
     .innerJoin(employees, eq(employees.id, appointments.employeeId))
     .where(and(...conds))
-    .groupBy(appointments.employeeId, employees.firstName, employees.lastName)
+    .groupBy(employees.id, employees.firstName, employees.lastName)
     .orderBy(desc(sql`count(*)`));
 }
 
