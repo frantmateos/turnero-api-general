@@ -12,7 +12,7 @@ export function list(db: TenantDb, query: Static<typeof ListSalesQuery>) {
 
 export async function create(db: TenantDb, body: Static<typeof CreateSaleBody>) {
   const [, product] = await Promise.all([
-    ensureCashRegisterOpenToday(db),
+    ensureCashRegisterOpenToday(db, body.localDate!),
     repo.findActiveProduct(db, body.productId),
   ]);
   if (!product || !product.active) {
@@ -73,7 +73,7 @@ export async function recordPayment(
   id: string,
   body: Static<typeof RecordSalePaymentBody>,
 ) {
-  const [, sale] = await Promise.all([ensureCashRegisterOpenToday(db), repo.findById(db, id)]);
+  const [, sale] = await Promise.all([ensureCashRegisterOpenToday(db, body.localDate!), repo.findById(db, id)]);
   if (!sale) throw Errors.notFound('Venta no encontrada', 'SALE_NOT_FOUND');
   if (sale.paymentStatus === 'paid') {
     throw Errors.conflict('La venta ya está pagada', 'SALE_ALREADY_PAID');

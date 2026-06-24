@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { Type } from '@sinclair/typebox';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
-import { requireTenantDb } from '../../lib/auth.js';
+import { requireTenantDb, resolveLocalDate } from '../../lib/auth.js';
 import { tenantGuard } from '../../lib/guards.js';
 import { ErrorResponse, IdParam } from '../../lib/schemas.js';
 import {
@@ -110,7 +110,10 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.recordPayment(requireTenantDb(req), req.params.id, req.body),
+      data: await service.recordPayment(requireTenantDb(req), req.params.id, {
+        ...req.body,
+        localDate: await resolveLocalDate(req, req.body.localDate),
+      }),
     }),
   );
 

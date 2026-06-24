@@ -165,7 +165,7 @@ export async function recordPayment(
   id: string,
   body: Static<typeof RecordPaymentBody>,
 ) {
-  const [, existing] = await Promise.all([ensureCashRegisterOpenToday(db), repo.findRaw(db, id)]);
+  const [, existing] = await Promise.all([ensureCashRegisterOpenToday(db, body.localDate!), repo.findRaw(db, id)]);
   if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
 
   if (existing.paymentStatus === 'covered_by_package') {

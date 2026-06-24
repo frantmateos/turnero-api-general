@@ -248,13 +248,13 @@ async function buildState(db: TenantDb, cashRegister: CashRegister | undefined) 
   };
 }
 
-export async function todayStatus(db: TenantDb) {
-  return buildState(db, await repo.findToday(db));
+// localDate: 'YYYY-MM-DD' sent by the client in their local timezone.
+export async function todayStatus(db: TenantDb, localDate: string) {
+  return buildState(db, await repo.findByDate(db, localDate));
 }
 
-export async function statusByDate(db: TenantDb, date: string) {
-  const today = new Date().toISOString().slice(0, 10);
-  if (date > today)
+export async function statusByDate(db: TenantDb, date: string, localDate: string) {
+  if (date > localDate)
     throw Errors.badRequest('No se puede consultar una fecha futura', 'FUTURE_DATE');
   return buildState(db, await repo.findByDate(db, date));
 }
@@ -264,13 +264,13 @@ export async function open(
   body: Static<typeof OpenCashRegisterBody>,
   userId: string,
 ) {
-  const existing = await repo.findToday(db);
+  const existing = await repo.findByDate(db, body.date!);
   if (existing) {
     const code = existing.closed ? 'CASH_REGISTER_CLOSED' : 'CASH_REGISTER_ALREADY_OPEN';
     throw Errors.conflict('Ya existe una caja para hoy', code);
   }
   const cashRegister = await repo.create(db, {
-    date: new Date().toISOString().slice(0, 10),
+    date: body.date!,
     openingBalance: toMoney(body.openingBalance),
     openingNotes: body.openingNotes ?? null,
     openedById: userId,
@@ -283,7 +283,7 @@ export async function close(
   body: Static<typeof CloseCashRegisterBody>,
   userId: string,
 ) {
-  const cashRegister = await repo.findToday(db);
+  const cashRegister = await repo.findByDate(db, body.date!);
   if (!cashRegister)
     throw Errors.conflict('No hay caja abierta para hoy', 'CASH_REGISTER_NOT_OPEN');
   if (cashRegister.closed)
@@ -297,17 +297,17 @@ export async function close(
   return buildState(db, closed!);
 }
 
-export async function reopenToday(db: TenantDb, userId: string, role: string) {
+export async function reopenToday(db: TenantDb, localDate: string, userId: string, role: string) {
   if (role !== 'owner' && role !== 'admin') {
     throw Errors.forbidden('Solo owner o admin pueden reabrir la caja', 'INSUFFICIENT_ROLE');
   }
-  const cashRegister = await repo.findToday(db);
+  const cashRegister = await repo.findByDate(db, localDate);
   if (!cashRegister)
     throw Errors.conflict('No hay caja para hoy', 'CASH_REGISTER_NOT_OPEN');
   if (!cashRegister.closed)
     throw Errors.conflict('La caja de hoy no está cerrada', 'CASH_REGISTER_NOT_CLOSED');
 
-  const mark = `[Reabierta por ${userId} el ${new Date().toISOString()}]`;
+  const mark = `[Reabierta por ${userId}]`;
   const note = `${cashRegister.closingNotes ? `${cashRegister.closingNotes}\n` : ''}${mark}`;
   const reopened = await repo.reopen(db, cashRegister.id, note);
   return buildState(db, reopened!);
@@ -321,7 +321,7 @@ export interface HistoryDayResult {
 }
 
 export async function history(db: TenantDb, month?: string): Promise<HistoryDayResult[]> {
-  const m = month ?? new Date().toISOString().slice(0, 7);
+  const m = month ?? new Date().toISOString().slice(0, 7); // month fallback is fine — YYYY-MM has no TZ issue
   const [registers, apptPayments, salePaymentsRows, pending] = await Promise.all([
     repo.cashRegistersForMonth(db, m),
     repo.appointmentPaymentsPerDayMonth(db, m),
@@ -351,9 +351,9 @@ export async function history(db: TenantDb, month?: string): Promise<HistoryDayR
   }));
 }
 
-// Used by appointments and sales: the day's cash register must be open to collect payments.
-export async function ensureCashRegisterOpenToday(db: TenantDb): Promise<CashRegister> {
-  const cashRegister = await repo.findToday(db);
+// localDate: 'YYYY-MM-DD' sent by the client — used by appointments and sales to validate the register is open.
+export async function ensureCashRegisterOpenToday(db: TenantDb, localDate: string): Promise<CashRegister> {
+  const cashRegister = await repo.findByDate(db, localDate);
   if (!cashRegister || cashRegister.closed) {
     throw Errors.conflict('La caja del día no está abierta', 'CASH_REGISTER_CLOSED');
   }
@@ -390,8 +390,8 @@ export async function recordExpense(
   return toExpenseResponse(expense);
 }
 
-export async function listExpenses(db: TenantDb, date?: string) {
-  const d = date ?? new Date().toISOString().slice(0, 10);
+export async function listExpenses(db: TenantDb, date: string) {
+  const d = date;
   const rows = await repo.expensesByDate(db, d);
   return rows.map((r) => ({
     id: r.id,

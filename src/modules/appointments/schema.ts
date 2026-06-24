@@ -94,6 +94,7 @@ export const UpdateAttendanceBody = Type.Object({
 });
 
 export const RecordPaymentBody = Type.Object({
+  localDate: Type.Optional(Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' })),
   amount: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
   method: PaymentMethod,
   notes: Type.Optional(Nullable(Type.String())),

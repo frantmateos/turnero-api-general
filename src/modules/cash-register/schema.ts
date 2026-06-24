@@ -101,14 +101,23 @@ export const DateParam = Type.Object({
   date: Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
 });
 
+// YYYY-MM-DD in the client's local timezone — always sent by the front, never computed by the server.
+export const LocalDate = Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+
 export const OpenCashRegisterBody = Type.Object({
+  date: Type.Optional(LocalDate),
   openingBalance: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
   openingNotes: Type.Optional(Nullable(Type.String())),
 });
 
 export const CloseCashRegisterBody = Type.Object({
+  date: Type.Optional(LocalDate),
   closingBalance: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
   closingNotes: Type.Optional(Nullable(Type.String())),
+});
+
+export const TodayQuery = Type.Object({
+  date: Type.Optional(LocalDate),
 });
 
 export const HistoryQuery = Type.Object({
@@ -134,7 +143,7 @@ export const ExpenseResponse = DataResponse(CashExpenseSchema);
 export const ExpenseListResponse = DataResponse(Type.Array(CashExpenseSchema));
 
 export const ExpenseDateQuery = Type.Object({
-  date: Type.Optional(Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' })),
+  date: LocalDate,
 });
 
 export const ExpenseIdParam = Type.Object({

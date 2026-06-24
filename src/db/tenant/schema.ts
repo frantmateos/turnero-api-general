@@ -11,6 +11,10 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
+// Timestamps with timezone: for exact moments in time (payments, events).
+// Timestamps without timezone (timestamp): only for created_at audit columns.
+const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
+
 // Per-tenant tables. No schema prefix — resolved dynamically via
 // `SET search_path = tenant_xxx, public` per request.
 
@@ -115,7 +119,7 @@ export const appointmentPayments = pgTable('appointment_payments', {
   amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
   method: text('method').notNull(), // cash|transfer|debit|credit|mercadopago
   status: text('status').default('paid').notNull(), // paid|pending|partial
-  date: timestamp('date').defaultNow().notNull(),
+  date: timestamptz('date').defaultNow().notNull(),
   notes: text('notes'),
 });
 
@@ -126,7 +130,7 @@ export const packagePayments = pgTable('package_payments', {
     .notNull(),
   amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
   method: text('method').notNull(), // cash|transfer|debit|credit|mercadopago
-  date: timestamp('date').defaultNow().notNull(),
+  date: timestamptz('date').defaultNow().notNull(),
   notes: text('notes'),
 });
 
@@ -151,7 +155,7 @@ export const productSales = pgTable('product_sales', {
   paymentMethod: text('payment_method'), // null if paymentStatus = 'pending'
   paymentStatus: text('payment_status').default('paid').notNull(), // paid|partial|pending
   amountPaid: numeric('amount_paid', { precision: 10, scale: 2 }).default('0').notNull(),
-  date: timestamp('date').defaultNow().notNull(),
+  date: timestamptz('date').defaultNow().notNull(),
 });
 
 export const salePayments = pgTable('sale_payments', {
@@ -161,7 +165,7 @@ export const salePayments = pgTable('sale_payments', {
     .notNull(),
   amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
   method: text('method').notNull(),
-  date: timestamp('date').defaultNow().notNull(),
+  date: timestamptz('date').defaultNow().notNull(),
   notes: text('notes'),
 });
 

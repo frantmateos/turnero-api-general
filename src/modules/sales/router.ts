@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
-import { requireTenantDb } from '../../lib/auth.js';
+import { requireTenantDb, resolveLocalDate } from '../../lib/auth.js';
 import { tenantGuard } from '../../lib/guards.js';
 import { ErrorResponse } from '../../lib/schemas.js';
 import {
@@ -42,7 +42,7 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
         response: { 200: SaleResponse, 400: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse },
       },
     },
-    async (req) => ({ data: await service.create(requireTenantDb(req), req.body) }),
+    async (req) => ({ data: await service.create(requireTenantDb(req), { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }) }),
   );
 
   r.patch(
@@ -61,7 +61,7 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.recordPayment(requireTenantDb(req), req.params.id, req.body),
+      data: await service.recordPayment(requireTenantDb(req), req.params.id, { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }),
     }),
   );
 }

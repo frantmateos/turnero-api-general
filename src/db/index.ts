@@ -43,7 +43,10 @@ export function getTenantPool(schemaName: string): TenantPool {
       // cuando el tenant queda inactivo.
       max: 5,
       ...POOL_TUNING,
-      connection: { search_path: `${schemaName}, public` },
+      connection: {
+        search_path: `${schemaName}, public`,
+        timezone: 'America/Argentina/Buenos_Aires',
+      },
     });
     entry = { client, db: drizzle(client, { schema: tenantSchema }) };
     tenantPools.set(schemaName, entry);
@@ -53,6 +56,14 @@ export function getTenantPool(schemaName: string): TenantPool {
 
 export function getTenantDb(schemaName: string): TenantDb {
   return getTenantPool(schemaName).db;
+}
+
+// Returns CURRENT_DATE from the tenant pool connection, which has timezone set to
+// America/Argentina/Buenos_Aires — safe fallback when the client doesn't send localDate.
+export async function currentLocalDate(schemaName: string): Promise<string> {
+  const { client } = getTenantPool(schemaName);
+  const [row] = await client<[{ d: string }]>`SELECT CURRENT_DATE::text AS d`;
+  return row!.d;
 }
 
 // Cierra el pool global y todos los pools de tenant (para tests y shutdown).

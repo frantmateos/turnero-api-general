@@ -42,6 +42,7 @@ export const ListSalesQuery = Type.Object({
 });
 
 export const CreateSaleBody = Type.Object({
+  localDate: Type.Optional(Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' })),
   productId: Type.String({ format: 'uuid' }),
   clientId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
   quantity: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -53,6 +54,7 @@ export const CreateSaleBody = Type.Object({
 });
 
 export const RecordSalePaymentBody = Type.Object({
+  localDate: Type.Optional(Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' })),
   amount: Type.Union([Type.Number({ exclusiveMinimum: 0 }), Type.String()]),
   method: PaymentMethod,
   notes: Type.Optional(Type.String()),

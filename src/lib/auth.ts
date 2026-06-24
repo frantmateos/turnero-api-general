@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from './errors.js';
-import type { TenantDb } from '../db/index.js';
+import { currentLocalDate, type TenantDb } from '../db/index.js';
 import { findUserById } from '../modules/auth/repository.js';
 
 const SALT_ROUNDS = 12;
@@ -55,4 +55,12 @@ export function requireTenantDb(req: FastifyRequest): TenantDb {
     throw new AppError(500, 'TENANT_DB_MISSING', 'El contexto de tenant no fue resuelto');
   }
   return req.tenantDb;
+}
+
+// Resolves localDate from the request body/query, falling back to CURRENT_DATE
+// on the tenant's pool (timezone: America/Argentina/Buenos_Aires).
+export async function resolveLocalDate(req: FastifyRequest, provided?: string): Promise<string> {
+  if (provided) return provided;
+  if (!req.tenant) throw new AppError(500, 'TENANT_DB_MISSING', 'El contexto de tenant no fue resuelto');
+  return currentLocalDate(req.tenant.schemaName);
 }
