@@ -48,6 +48,9 @@ export const config = {
   // Google OAuth — opcional
   googleClientId: optional('GOOGLE_CLIENT_ID'),
   googleClientSecret: optional('GOOGLE_CLIENT_SECRET'),
+  // MercadoPago — opcional en dev/test, requerido en prod para billing
+  mpAccessToken: optional('MP_ACCESS_TOKEN'),
+  mpWebhookSecret: optional('MP_WEBHOOK_SECRET'),
 } as const;
 
 export const isDev = config.nodeEnv === 'development';

@@ -7,6 +7,7 @@ import { config, isDev } from './config/index.js';
 import { closeAll } from './db/index.js';
 import { AppError, sendError } from './lib/errors.js';
 import { tenantPlugin } from './lib/tenant.js';
+import { registerJobs } from './jobs/scheduler.js';
 import './types/index.js';
 
 import { authRoutes } from './modules/auth/router.js';
@@ -20,6 +21,8 @@ import { packagesRoutes } from './modules/packages/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
 import { salesRoutes } from './modules/sales/router.js';
+import { billingRoutes } from './modules/billing/router.js';
+import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -86,6 +89,9 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get('/health', async () => ({ status: 'ok' }));
 
+  // Webhook público de MercadoPago — sin auth ni resolveTenant, fuera de /api/v1.
+  await app.register(mercadopagoWebhookRoutes);
+
   if (config.googleClientId && config.googleClientSecret) {
     await registerGoogleOAuth(app);
   }
@@ -106,6 +112,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(cashRegisterRoutes);
           await tenantInstance.register(reportsRoutes);
           await tenantInstance.register(settingsRoutes);
+          await tenantInstance.register(billingRoutes);
         },
         { prefix: '/:tenantId' },
       );
@@ -235,6 +242,7 @@ async function start(): Promise<void> {
   const app = await buildApp();
   try {
     await app.listen({ port: config.port, host: '0.0.0.0' });
+    registerJobs();
   } catch (err) {
     app.log.error(err);
     await closeAll();

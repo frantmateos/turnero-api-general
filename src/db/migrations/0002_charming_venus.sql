@@ -1,0 +1,1 @@
+CREATE INDEX "idx_tenants_mp_subscription_id" ON "tenants" USING btree ("mp_subscription_id");

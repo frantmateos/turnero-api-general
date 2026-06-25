@@ -1,0 +1,34 @@
+import type { FastifyInstance } from 'fastify';
+import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import { billingGuard } from '../../lib/guards.js';
+import { ErrorResponse } from '../../lib/schemas.js';
+import { BillingStatusResponse, CancelResponse, SubscribeResponse } from './schema.js';
+import * as service from './service.js';
+
+export async function billingRoutes(app: FastifyInstance): Promise<void> {
+  const r = app.withTypeProvider<TypeBoxTypeProvider>();
+
+  r.post(
+    '/billing/subscribe',
+    {
+      preHandler: billingGuard,
+      schema: { response: { 200: SubscribeResponse, 404: ErrorResponse, 409: ErrorResponse } },
+    },
+    async (req) => ({ data: await service.subscribe(req.tenant!) }),
+  );
+
+  r.post(
+    '/billing/cancel',
+    {
+      preHandler: billingGuard,
+      schema: { response: { 200: CancelResponse, 403: ErrorResponse, 409: ErrorResponse } },
+    },
+    async (req) => ({ data: await service.cancel(req.tenant!, req.user.role) }),
+  );
+
+  r.get(
+    '/billing/status',
+    { preHandler: billingGuard, schema: { response: { 200: BillingStatusResponse } } },
+    async (req) => ({ data: service.getStatus(req.tenant!) }),
+  );
+}

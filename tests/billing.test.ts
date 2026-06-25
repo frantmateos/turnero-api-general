@@ -1,0 +1,207 @@
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { closeAll, db, sql } from '../src/db/index.js';
+import { tenants, users } from '../src/db/global/schema.js';
+import { hashPassword } from '../src/lib/auth.js';
+import { createTenantSchema } from '../src/lib/tenant-provisioning.js';
+import { invalidateTenantCache } from '../src/lib/tenant.js';
+import { buildApp } from '../src/server.js';
+
+// Estado controlable que devuelve el mock de getSubscription (para el webhook).
+const mp = vi.hoisted(() => ({ subStatus: 'authorized' as string }));
+
+vi.mock('../src/modules/billing/mp.client.js', () => ({
+  createSubscription: vi.fn(async () => ({
+    subscriptionId: 'mp-sub-123',
+    initPoint: 'https://mp.test/checkout/mp-sub-123',
+  })),
+  cancelSubscription: vi.fn(async (id: string) => ({ id, status: 'cancelled' })),
+  getSubscription: vi.fn(async (id: string) => ({ id, status: mp.subStatus })),
+}));
+
+const SLUG = 'billingtest';
+const OWNER_EMAIL = 'owner@billingtest.com';
+const ADMIN_EMAIL = 'admin@billingtest.com';
+const PASSWORD = 'Test1234!';
+const MP_SUB_ID = 'mp-sub-123';
+
+let app: FastifyInstance;
+let ownerToken: string;
+let adminToken: string;
+let tenantId: string;
+
+function billingUrl(path: string): string {
+  return `/api/v1/${tenantId}/billing${path}`;
+}
+
+function reqAs(token: string, method: 'GET' | 'POST', url: string, payload?: unknown) {
+  return app.inject({
+    method,
+    url,
+    headers: { authorization: `Bearer ${token}` },
+    ...(payload !== undefined ? { payload: payload as object } : {}),
+  });
+}
+
+async function setTenant(patch: Record<string, unknown>): Promise<void> {
+  await db.update(tenants).set(patch).where(eq(tenants.id, tenantId));
+  invalidateTenantCache(tenantId);
+}
+
+async function login(email: string): Promise<string> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    payload: { email, password: PASSWORD },
+  });
+  expect(res.statusCode).toBe(200);
+  return res.json().data.accessToken;
+}
+
+beforeAll(async () => {
+  await sql.unsafe(`DROP SCHEMA IF EXISTS "tenant_${SLUG}" CASCADE`);
+  await db.delete(users).where(eq(users.email, OWNER_EMAIL));
+  await db.delete(users).where(eq(users.email, ADMIN_EMAIL));
+  await db.delete(tenants).where(eq(tenants.slug, SLUG));
+
+  app = await buildApp();
+  await app.ready();
+
+  const tenant = await createTenantSchema({ slug: SLUG, name: 'Billing Test', failIfExists: false });
+  tenantId = tenant.id;
+
+  const passwordHash = await hashPassword(PASSWORD);
+  await db.insert(users).values([
+    { tenantId, email: OWNER_EMAIL, passwordHash, role: 'owner', firstName: 'Own', lastName: 'Er', active: true, emailVerified: true },
+    { tenantId, email: ADMIN_EMAIL, passwordHash, role: 'admin', firstName: 'Ad', lastName: 'Min', active: true, emailVerified: true },
+  ]);
+
+  ownerToken = await login(OWNER_EMAIL);
+  adminToken = await login(ADMIN_EMAIL);
+});
+
+afterAll(async () => {
+  await app.close();
+  await sql.unsafe(`DROP SCHEMA IF EXISTS "tenant_${SLUG}" CASCADE`);
+  await db.delete(users).where(eq(users.email, OWNER_EMAIL));
+  await db.delete(users).where(eq(users.email, ADMIN_EMAIL));
+  await db.delete(tenants).where(eq(tenants.slug, SLUG));
+  await closeAll();
+});
+
+describe('Billing status', () => {
+  it('returns trial status with daysLeft for a fresh tenant', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    const res = await reqAs(ownerToken, 'GET', billingUrl('/status'));
+    expect(res.statusCode).toBe(200);
+    const d = res.json().data;
+    expect(d.plan).toBe('trial');
+    expect(d.subscriptionStatus).toBeNull();
+    expect(d.daysLeft).toBeGreaterThan(0);
+  });
+});
+
+describe('Billing subscribe', () => {
+  it('creates a subscription and stores mp_subscription_id as pending', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.checkoutUrl).toContain('mp.test/checkout');
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
+    expect(t!.subscriptionStatus).toBe('pending');
+  });
+
+  it('allows subscribing from an expired (inactive) tenant via billingGuard', async () => {
+    await setTenant({ plan: 'expired', subscriptionStatus: null, mpSubscriptionId: null, active: false });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('rejects subscribing when the tenant already has an active plan', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', active: true });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('ALREADY_SUBSCRIBED');
+  });
+});
+
+describe('Billing cancel', () => {
+  it('forbids cancel for non-owner roles', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+    const res = await reqAs(adminToken, 'POST', billingUrl('/cancel'));
+    expect(res.statusCode).toBe(403);
+    expect(res.json().code).toBe('INSUFFICIENT_ROLE');
+  });
+
+  it('cancels for owner and deactivates the tenant', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/cancel'));
+    expect(res.statusCode).toBe(200);
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('canceled');
+    expect(t!.subscriptionStatus).toBe('canceled');
+    expect(t!.active).toBe(false);
+  });
+});
+
+describe('MercadoPago webhook', () => {
+  // En entorno de test (NODE_ENV != production) sin MP_WEBHOOK_SECRET, la
+  // verificación de firma se omite, lo que permite ejercitar la lógica de mapeo.
+  function webhook(body: unknown, dataId = MP_SUB_ID) {
+    return app.inject({
+      method: 'POST',
+      url: `/webhooks/mercadopago?data.id=${dataId}`,
+      payload: body as object,
+    });
+  }
+
+  it('activates the tenant when MP reports authorized', async () => {
+    await setTenant({ plan: 'pending', subscriptionStatus: 'pending', mpSubscriptionId: MP_SUB_ID, active: false });
+    mp.subStatus = 'authorized';
+
+    const res = await webhook({ type: 'subscription_preapproval', data: { id: MP_SUB_ID } });
+    expect(res.statusCode).toBe(200);
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('active');
+    expect(t!.subscriptionStatus).toBe('active');
+    expect(t!.active).toBe(true);
+  });
+
+  it('is idempotent on repeated authorized events', async () => {
+    const res = await webhook({ type: 'subscription_preapproval', data: { id: MP_SUB_ID } });
+    expect(res.statusCode).toBe(200);
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
+  });
+
+  it('deactivates the tenant when MP reports cancelled', async () => {
+    mp.subStatus = 'cancelled';
+    const res = await webhook({ type: 'subscription_preapproval', data: { id: MP_SUB_ID } });
+    expect(res.statusCode).toBe(200);
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('canceled');
+    expect(t!.active).toBe(false);
+  });
+
+  it('ignores non-subscription event types without changing state', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+    mp.subStatus = 'cancelled'; // no debería consultarse
+    const res = await webhook({ type: 'payment', data: { id: MP_SUB_ID } });
+    expect(res.statusCode).toBe(200);
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
+  });
+
+  it('returns 200 for an unknown subscription id', async () => {
+    mp.subStatus = 'authorized';
+    const res = await webhook({ type: 'subscription_preapproval', data: { id: 'unknown-sub' } }, 'unknown-sub');
+    expect(res.statusCode).toBe(200);
+  });
+});
