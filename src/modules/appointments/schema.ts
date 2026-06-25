@@ -73,6 +73,7 @@ export const CreateAppointmentBody = Type.Object({
   treatmentId: Type.String({ format: 'uuid' }),
   employeeId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
   packageId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
+  packageTreatmentId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
   room: Type.Integer({ minimum: 1, maximum: 5 }),
   datetime: Type.String({ format: 'date-time' }),
   durationMinutes: Type.Optional(Type.Integer({ minimum: 1 })),

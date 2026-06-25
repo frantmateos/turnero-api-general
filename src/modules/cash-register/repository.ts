@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { dayRange, monthRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import {
@@ -132,7 +132,8 @@ export async function appointmentSummaryForDay(
   pendingAmount: string;
 }> {
   const present = sql`${appointments.attendance} = 'present'`;
-  const pending = sql`${appointments.attendance} = 'present' AND ${appointments.paymentStatus} IN ('unpaid', 'partial')`;
+  // Exclude package-linked appointments: payment is tracked on the package, not the appointment
+  const pending = sql`${appointments.attendance} = 'present' AND ${appointments.paymentStatus} IN ('unpaid', 'partial') AND ${appointments.packageId} IS NULL`;
   const [row] = await db
     .select({
       completed: sql<number>`count(*) FILTER (WHERE ${present})::int`,
@@ -165,6 +166,7 @@ export function pendingAppointmentsDetail(db: TenantDb, date: string) {
       and(
         eq(appointments.attendance, 'present'),
         inArray(appointments.paymentStatus, ['unpaid', 'partial']),
+        isNull(appointments.packageId),
         ...dayRange(appointments.datetime, date),
       ),
     )

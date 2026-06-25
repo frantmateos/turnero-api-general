@@ -54,6 +54,7 @@ export const ClientProfileResponse = DataResponse(
   Type.Object({
     client: Client,
     activePackages: Type.Array(Package),
+    historicPackages: Type.Array(Package),
     recentAppointments: Type.Array(AppointmentSummary),
     recentSales: Type.Array(SaleSummary),
   }),

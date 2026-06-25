@@ -37,6 +37,7 @@ export async function profile(db: TenantDb, id: string) {
   return {
     client,
     activePackages: pkgs.filter((p) => p.active),
+    historicPackages: pkgs.filter((p) => !p.active),
     recentAppointments: appointments,
     recentSales: sales,
   };

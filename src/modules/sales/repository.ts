@@ -46,8 +46,10 @@ export async function findById(db: TenantDb, id: string) {
   return row;
 }
 
-// Records the sale, decrements stock atomically. If there's a payment (partial or full),
-// also inserts a row in sale_payments. Returns the sale id or null if insufficient stock.
+// Records the sale. When the product tracks stock, decrements it atomically and
+// returns null if there isn't enough. When stock control is off, the sale is
+// always recorded without touching stock. If there's a payment (partial or full),
+// also inserts a row in sale_payments. Returns the sale id (or null if no stock).
 export async function createWithStock(
   db: TenantDb,
   data: {
@@ -58,16 +60,19 @@ export async function createWithStock(
     paymentStatus: 'paid' | 'partial' | 'pending';
     amountPaid: string;
     paymentMethod: string | null;
+    trackStock: boolean;
   },
 ): Promise<string | null> {
   return db.transaction(async (tx) => {
-    const updated = await tx
-      .update(products)
-      .set({ stock: sql`${products.stock} - ${data.quantity}` })
-      .where(and(eq(products.id, data.productId), gte(products.stock, data.quantity)))
-      .returning({ id: products.id });
+    if (data.trackStock) {
+      const updated = await tx
+        .update(products)
+        .set({ stock: sql`${products.stock} - ${data.quantity}` })
+        .where(and(eq(products.id, data.productId), gte(products.stock, data.quantity)))
+        .returning({ id: products.id });
 
-    if (updated.length === 0) return null;
+      if (updated.length === 0) return null;
+    }
 
     const [sale] = await tx
       .insert(productSales)
@@ -126,7 +131,12 @@ export async function addPaymentAtomic(
 
 export async function findActiveProduct(db: TenantDb, productId: string) {
   const [row] = await db
-    .select({ id: products.id, price: products.price, active: products.active })
+    .select({
+      id: products.id,
+      price: products.price,
+      active: products.active,
+      trackStock: products.trackStock,
+    })
     .from(products)
     .where(eq(products.id, productId))
     .limit(1);

@@ -2,38 +2,82 @@ import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
 import type { TenantDb } from '../../db/index.js';
-import type { Package } from '../../db/tenant/schema.js';
+import { appointments, type Package, type PackagePayment } from '../../db/tenant/schema.js';
+import { eq } from 'drizzle-orm';
+import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
 import * as repo from './repository.js';
 import type { PackageBase } from './repository.js';
-import type { CreatePackageBody } from './schema.js';
+import type { CreatePackageBody, UpdatePackageBody, RegisterPaymentBody } from './schema.js';
 
 export interface PackageFull extends PackageBase {
   remainingSessions: number;
-  allowedTreatments: { id: string; name: string; price: string }[];
-  treatmentUsage: { treatmentId: string; treatmentName: string; timesUsed: number }[];
+  amountPending: string;
+  isPaid: boolean;
+  allowedTreatments: {
+    id: string;
+    packageTreatmentId: string;
+    name: string;
+    price: string;
+    sessionsCount: number;
+    sessionsUsed: number;
+  }[];
+  treatmentUsage: { treatmentId: string; treatmentName: string; timesUsed: number; sessionsCount: number }[];
+  payments: PackagePayment[];
 }
 
 async function assemble(db: TenantDb, bases: PackageBase[]): Promise<PackageFull[]> {
+  if (bases.length === 0) return [];
   const ids = bases.map((p) => p.id);
-  const [allowed, usage] = await Promise.all([
+  const [allowed, usage, payments] = await Promise.all([
     repo.getAllowedTreatments(db, ids),
     repo.getTreatmentUsage(db, ids),
+    repo.listPayments(db, ids),
   ]);
 
-  return bases.map((p) => ({
-    ...p,
-    remainingSessions: Math.max(0, p.totalSessions - p.usedSessions),
-    allowedTreatments: allowed
-      .filter((t) => t.packageId === p.id)
-      .map(({ id, name, price }) => ({ id, name, price })),
-    treatmentUsage: usage
-      .filter((u) => u.packageId === p.id)
-      .map(({ treatmentId, treatmentName, timesUsed }) => ({
-        treatmentId,
-        treatmentName,
-        timesUsed,
+  return bases.map((p) => {
+    const pkgPayments = payments.filter((pay) => pay.packageId === p.id);
+    // Compute totalAmountPaid from actual payment rows — the SQL subquery in
+    // packageSelection has a table-alias correlation bug with Drizzle.
+    const totalAmountPaidNum = pkgPayments.reduce(
+      (sum, pay) => sum + parseFloat(pay.amount as string),
+      0,
+    );
+    const totalAmountPaid = totalAmountPaidNum.toFixed(2);
+    const amountPending = Math.max(
+      0,
+      parseFloat(p.totalPrice) - totalAmountPaidNum,
+    ).toFixed(2);
+
+    const allowedForPackage = allowed.filter((t) => t.packageId === p.id);
+
+    return {
+      ...p,
+      totalAmountPaid,
+      remainingSessions: Math.max(0, p.totalSessions - p.usedSessions),
+      amountPending,
+      isPaid: parseFloat(amountPending) <= 0,
+      allowedTreatments: allowedForPackage.map(({ id, packageTreatmentId, name, price, sessionsCount, sessionsUsed }) => ({
+        id,
+        packageTreatmentId,
+        name,
+        price,
+        sessionsCount,
+        sessionsUsed,
       })),
-  }));
+      treatmentUsage: usage
+        .filter((u) => u.packageId === p.id)
+        .map(({ treatmentId, treatmentName, timesUsed }) => {
+          const allowedEntry = allowedForPackage.find((t) => t.id === treatmentId);
+          return {
+            treatmentId,
+            treatmentName,
+            timesUsed,
+            sessionsCount: allowedEntry?.sessionsCount ?? 1,
+          };
+        }),
+      payments: pkgPayments,
+    };
+  });
 }
 
 async function assembleOne(db: TenantDb, id: string): Promise<PackageFull | undefined> {
@@ -41,6 +85,20 @@ async function assembleOne(db: TenantDb, id: string): Promise<PackageFull | unde
   if (!base) return undefined;
   const [full] = await assemble(db, [base]);
   return full;
+}
+
+export async function getOne(db: TenantDb, id: string): Promise<PackageFull | undefined> {
+  return assembleOne(db, id);
+}
+
+export async function listPendingBalance(db: TenantDb) {
+  const rows = await repo.listWithPendingBalance(db);
+  return rows.map((r) => ({
+    ...r,
+    totalPrice: r.totalPrice as string,
+    totalAmountPaid: r.totalAmountPaid,
+    amountPending: r.amountPending,
+  }));
 }
 
 export async function listByClient(db: TenantDb, clientId: string): Promise<PackageFull[]> {
@@ -59,15 +117,36 @@ export async function listAvailable(db: TenantDb, clientId: string, treatmentId:
   }));
 }
 
-export async function create(db: TenantDb, data: Static<typeof CreatePackageBody>) {
+export async function create(db: TenantDb, data: Static<typeof CreatePackageBody>, userId?: string) {
   const clientOk = await repo.clientExists(db, data.clientId);
   if (!clientOk) throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
 
-  const treatmentIds = [...new Set(data.treatmentIds)];
-  if (treatmentIds.length === 0) {
+  // Support treatmentSessions (new) or treatmentIds (legacy)
+  let treatmentItems: { treatmentId: string; sessionsCount: number }[];
+  // When per-treatment sessions are provided, the package total is the sum of them.
+  // The legacy treatmentIds path still requires an explicit totalSessions.
+  let totalSessions: number;
+
+  if (data.treatmentSessions && data.treatmentSessions.length > 0) {
+    treatmentItems = data.treatmentSessions.map((ts) => ({
+      treatmentId: ts.treatmentId,
+      sessionsCount: ts.sessionsCount,
+    }));
+    totalSessions = treatmentItems.reduce((sum, t) => sum + t.sessionsCount, 0);
+  } else if (data.treatmentIds && data.treatmentIds.length > 0) {
+    treatmentItems = [...new Set(data.treatmentIds)].map((id) => ({
+      treatmentId: id,
+      sessionsCount: 1,
+    }));
+    if (data.totalSessions === undefined) {
+      throw Errors.badRequest('Indicá el total de sesiones', 'TOTAL_SESSIONS_REQUIRED');
+    }
+    totalSessions = data.totalSessions;
+  } else {
     throw Errors.badRequest('Elegí al menos un tratamiento', 'TREATMENTS_REQUIRED');
   }
 
+  const treatmentIds = [...new Set(treatmentItems.map((t) => t.treatmentId))];
   const activeCount = await repo.countActiveTreatments(db, treatmentIds);
   if (activeCount !== treatmentIds.length) {
     throw Errors.badRequest('Algún tratamiento no existe o está inactivo', 'TREATMENT_INVALID');
@@ -95,22 +174,35 @@ export async function create(db: TenantDb, data: Static<typeof CreatePackageBody
     );
   }
 
+  const initialUsedSessions = data.initialUsedSessions ?? 0;
+  if (initialUsedSessions > totalSessions) {
+    throw Errors.badRequest(
+      'Las sesiones ya usadas no pueden superar el total de sesiones',
+      'INITIAL_SESSIONS_EXCEED_TOTAL',
+    );
+  }
+
+  const isCompleted = initialUsedSessions >= totalSessions;
   const created = await repo.create(db, {
     clientId: data.clientId,
     name,
-    totalSessions: data.totalSessions,
+    totalSessions,
+    usedSessions: initialUsedSessions,
+    active: !isCompleted,
+    status: isCompleted ? 'completed' : 'active',
     totalPrice,
     paymentMode: data.paymentMode,
     notes: data.notes ?? null,
   });
 
-  await repo.createPackageTreatments(db, created.id, treatmentIds);
+  await repo.createPackageTreatmentsWithCount(db, created.id, treatmentItems);
 
   if (data.paymentMode === 'full_payment' && data.paymentMethod) {
     await repo.createPackagePayment(db, {
       packageId: created.id,
       amount: totalPrice,
       method: data.paymentMethod,
+      registeredBy: userId ?? null,
     });
   }
 
@@ -118,11 +210,231 @@ export async function create(db: TenantDb, data: Static<typeof CreatePackageBody
   return full!;
 }
 
+export async function update(
+  db: TenantDb,
+  id: string,
+  data: Static<typeof UpdatePackageBody>,
+): Promise<PackageFull> {
+  const existing = await repo.findRaw(db, id);
+  if (!existing || existing.deletedAt) {
+    throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  }
+
+  const treatmentSessions =
+    data.treatmentSessions ??
+    (data.treatmentIds ? data.treatmentIds.map((id) => ({ treatmentId: id, sessionsCount: 1 })) : undefined);
+
+  // When the composition changes, the package total follows the sum of per-treatment counts.
+  const derivedTotalSessions = treatmentSessions
+    ? treatmentSessions.reduce((sum, ts) => sum + ts.sessionsCount, 0)
+    : undefined;
+
+  const finalTotalSessions = derivedTotalSessions ?? data.totalSessions ?? existing.totalSessions;
+  const finalUsedSessions = data.usedSessions ?? existing.usedSessions;
+
+  if (finalUsedSessions > finalTotalSessions) {
+    throw Errors.badRequest(
+      `Las sesiones usadas (${finalUsedSessions}) no pueden superar el total (${finalTotalSessions})`,
+      'USED_SESSIONS_EXCEED_TOTAL',
+    );
+  }
+
+  const totalSessionsChanged = derivedTotalSessions !== undefined || data.totalSessions !== undefined;
+  const isCompleted = finalUsedSessions >= finalTotalSessions;
+  const updateData: Parameters<typeof repo.update>[2] = {};
+  if (data.name !== undefined) updateData.name = data.name.trim() || existing.name;
+  if (totalSessionsChanged) updateData.totalSessions = finalTotalSessions;
+  if (data.usedSessions !== undefined) updateData.usedSessions = data.usedSessions;
+  if (totalSessionsChanged || data.usedSessions !== undefined) {
+    updateData.active = !isCompleted;
+    updateData.status = isCompleted ? 'completed' : 'active';
+  }
+  if (data.totalPrice !== undefined) updateData.totalPrice = toMoney(data.totalPrice);
+  if (data.paymentMode !== undefined) updateData.paymentMode = data.paymentMode;
+  if (data.notes !== undefined) updateData.notes = data.notes;
+
+  if (treatmentSessions !== undefined) {
+    const ids = [...new Set(treatmentSessions.map((ts) => ts.treatmentId))];
+    const activeCount = await repo.countActiveTreatments(db, ids);
+    if (activeCount !== ids.length) {
+      throw Errors.badRequest('Algún tratamiento no existe o está inactivo', 'TREATMENT_INVALID');
+    }
+    await repo.replacePackageTreatmentsWithCount(db, id, treatmentSessions);
+  }
+
+  if (Object.keys(updateData).length > 0) {
+    await repo.update(db, id, updateData);
+  }
+
+  const full = await assembleOne(db, id);
+  return full!;
+}
+
+export async function registerPayment(
+  db: TenantDb,
+  packageId: string,
+  data: Static<typeof RegisterPaymentBody>,
+  localDate: string,
+  userId?: string,
+): Promise<PackageFull> {
+  const existing = await repo.findRaw(db, packageId);
+  if (!existing || existing.deletedAt) {
+    throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  }
+  if (existing.status === 'cancelled') {
+    throw Errors.conflict('No se puede registrar un pago en un paquete cancelado', 'PACKAGE_CANCELLED');
+  }
+
+  await ensureCashRegisterOpenToday(db, localDate);
+
+  await repo.createPackagePayment(db, {
+    packageId,
+    amount: toMoney(data.amount),
+    method: data.method,
+    notes: data.notes ?? null,
+    registeredBy: userId ?? null,
+  });
+
+  const full = await assembleOne(db, packageId);
+  return full!;
+}
+
+export async function deletePayment(
+  db: TenantDb,
+  packageId: string,
+  paymentId: string,
+): Promise<PackageFull> {
+  const pkg = await repo.findRaw(db, packageId);
+  if (!pkg || pkg.deletedAt) {
+    throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  }
+  const payment = await repo.findPayment(db, paymentId);
+  if (!payment || payment.packageId !== packageId) {
+    throw Errors.notFound('Pago no encontrado', 'PAYMENT_NOT_FOUND');
+  }
+
+  await repo.deletePayment(db, paymentId);
+  const full = await assembleOne(db, packageId);
+  return full!;
+}
+
+export async function cancelPackage(db: TenantDb, id: string): Promise<PackageFull> {
+  const existing = await repo.findRaw(db, id);
+  if (!existing || existing.deletedAt) {
+    throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  }
+  if (existing.status === 'cancelled') {
+    throw Errors.conflict('El paquete ya está cancelado', 'PACKAGE_ALREADY_CANCELLED');
+  }
+
+  await repo.update(db, id, { status: 'cancelled', active: false });
+  const full = await assembleOne(db, id);
+  return full!;
+}
+
+export async function remove(db: TenantDb, id: string): Promise<void> {
+  const existing = await repo.findRaw(db, id);
+  if (!existing) throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  await repo.softDelete(db, id);
+}
+
+export async function getAvailableForAppointment(
+  db: TenantDb,
+  clientId: string,
+  treatmentId: string,
+) {
+  const rows = await repo.availableForAppointment(db, clientId, treatmentId);
+  return rows.map((r) => ({
+    ...r,
+    isLastSession: r.sessionsRemaining === 1,
+    isAlmostDone: r.sessionsRemaining === 2,
+  }));
+}
+
+export async function linkAppointmentToPackage(
+  db: TenantDb,
+  appointmentId: string,
+  packageId: string,
+  packageTreatmentId: string,
+): Promise<{ alerts: string[]; packageCompleted: boolean }> {
+  const [pkg, treatmentRow] = await Promise.all([
+    repo.findRaw(db, packageId),
+    repo.findTreatmentRowById(db, packageTreatmentId),
+  ]);
+  if (!pkg || pkg.deletedAt) throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  if (pkg.status === 'cancelled') throw Errors.conflict('El paquete está cancelado', 'PACKAGE_CANCELLED');
+  if (!treatmentRow) throw Errors.notFound('Tratamiento del paquete no encontrado', 'PACKAGE_TREATMENT_NOT_FOUND');
+  if (treatmentRow.packageId !== packageId) throw Errors.badRequest('El tratamiento no pertenece a este paquete', 'PACKAGE_TREATMENT_MISMATCH');
+
+  const [appointment] = await db.select().from(appointments).where(eq(appointments.id, appointmentId)).limit(1);
+  if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+  if (appointment.treatmentId !== treatmentRow.treatmentId) {
+    throw Errors.badRequest(
+      'El tratamiento del turno no coincide con el del paquete',
+      'TREATMENT_MISMATCH',
+    );
+  }
+  if (treatmentRow.sessionsUsed >= treatmentRow.sessionsCount) {
+    throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
+  }
+
+  // If re-linking from a previous package, release the old session first
+  if (appointment.packageId && appointment.packageTreatmentId) {
+    const oldTreatmentRow = await repo.findTreatmentRowById(db, appointment.packageTreatmentId);
+    if (oldTreatmentRow) {
+      await repo.releaseSession(db, appointment.packageId, oldTreatmentRow.treatmentId);
+    }
+  }
+
+  const updatedPkg = await repo.consumeSession(db, packageId, treatmentRow.treatmentId);
+  await db
+    .update(appointments)
+    .set({ packageId, packageTreatmentId })
+    .where(eq(appointments.id, appointmentId));
+
+  const sessionsRemaining = treatmentRow.sessionsCount - treatmentRow.sessionsUsed - 1;
+  const alerts: string[] = [];
+  const pkgCompleted = !updatedPkg?.active;
+
+  if (pkgCompleted) {
+    alerts.push('¡Paquete completado! Se usaron todas las sesiones.');
+  } else if (sessionsRemaining === 0) {
+    alerts.push(`Última sesión de ${await repo.getTreatmentName(db, treatmentRow.treatmentId) ?? 'tratamiento'} del paquete`);
+  } else if (sessionsRemaining === 1) {
+    alerts.push(`Próxima sesión será la última de ${await repo.getTreatmentName(db, treatmentRow.treatmentId) ?? 'tratamiento'}`);
+  }
+
+  return { alerts, packageCompleted: pkgCompleted };
+}
+
+export async function unlinkAppointmentFromPackage(db: TenantDb, appointmentId: string): Promise<void> {
+  const [appointment] = await db
+    .select()
+    .from(appointments)
+    .where(eq(appointments.id, appointmentId))
+    .limit(1);
+  if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+  if (!appointment.packageId) return;
+
+  if (appointment.packageTreatmentId) {
+    const treatmentRow = await repo.findTreatmentRowById(db, appointment.packageTreatmentId);
+    if (treatmentRow) {
+      await repo.releaseSession(db, appointment.packageId, treatmentRow.treatmentId);
+    }
+  }
+
+  await db
+    .update(appointments)
+    .set({ packageId: null, packageTreatmentId: null })
+    .where(eq(appointments.id, appointmentId));
+}
+
 export async function use(
   db: TenantDb,
   packageId: string,
+  treatmentId: string,
 ): Promise<{ pkg: Package; completed: boolean }> {
-  const updated = await repo.consumeSession(db, packageId);
+  const updated = await repo.consumeSession(db, packageId, treatmentId);
   if (updated) {
     return { pkg: updated, completed: !updated.active };
   }
@@ -131,12 +443,12 @@ export async function use(
   throw Errors.conflict('El paquete no tiene sesiones disponibles', 'PACKAGE_EXHAUSTED');
 }
 
-export async function useWithDetails(db: TenantDb, packageId: string) {
-  const { completed } = await use(db, packageId);
+export async function useWithDetails(db: TenantDb, packageId: string, treatmentId: string) {
+  const { completed } = await use(db, packageId, treatmentId);
   const pkg = await assembleOne(db, packageId);
   return { package: pkg!, completed };
 }
 
-export async function release(db: TenantDb, packageId: string): Promise<void> {
-  await repo.releaseSession(db, packageId);
+export async function release(db: TenantDb, packageId: string, treatmentId: string): Promise<void> {
+  await repo.releaseSession(db, packageId, treatmentId);
 }

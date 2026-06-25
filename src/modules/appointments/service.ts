@@ -84,6 +84,7 @@ export async function create(db: TenantDb, body: Static<typeof CreateAppointment
     treatmentId: body.treatmentId,
     employeeId: body.employeeId ?? null,
     packageId: body.packageId ?? null,
+    packageTreatmentId: body.packageTreatmentId ?? null,
     room: body.room,
     datetime: start,
     durationMinutes: duration,
@@ -146,14 +147,14 @@ export async function updateAttendance(
 
   if (attendance === 'present' && existing.attendance !== 'present' && existing.packageId) {
     try {
-      await usePackage(db, existing.packageId);
+      await usePackage(db, existing.packageId, existing.treatmentId);
     } catch {
       // Package exhausted: mark present anyway without blocking
     }
   }
 
   if (attendance === 'absent' && existing.attendance === 'present' && existing.packageId) {
-    await releasePackage(db, existing.packageId);
+    await releasePackage(db, existing.packageId, existing.treatmentId);
   }
 
   await repo.setAttendance(db, id, attendance);

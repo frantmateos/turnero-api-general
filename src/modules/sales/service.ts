@@ -58,6 +58,7 @@ export async function create(db: TenantDb, body: Static<typeof CreateSaleBody>) 
     paymentStatus: body.paymentStatus,
     amountPaid: toMoney(amountPaid),
     paymentMethod,
+    trackStock: product.trackStock,
   });
 
   if (!saleId) {
