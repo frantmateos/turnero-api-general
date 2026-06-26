@@ -11,11 +11,15 @@ WHERE a.package_template_id = b.package_template_id
 
 -- Unique (package_template_id, treatment_id). Short, stable name to stay within
 -- Postgres' 63-char identifier limit (avoids silent truncation).
+-- Filter by current_schema() so multi-tenant runs don't see another tenant's constraint.
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'pkg_tpl_treatments_template_treatment_unique'
+    SELECT 1 FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE c.conname = 'pkg_tpl_treatments_template_treatment_unique'
+      AND n.nspname = current_schema()
   ) THEN
     ALTER TABLE package_template_treatments
       ADD CONSTRAINT pkg_tpl_treatments_template_treatment_unique
