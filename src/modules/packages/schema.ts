@@ -193,3 +193,22 @@ export const AppointmentIdParam = Type.Object({
 });
 
 export const AvailablePackagesResponse = DataResponse(Type.Array(AvailablePackage));
+
+export const ChangePackageBody = Type.Object({
+  newPackageId: Type.String({ format: 'uuid' }),
+});
+
+const PackageSummary = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  name: Type.String(),
+  usedSessions: Type.Integer(),
+  status: PackageStatus,
+});
+
+export const ChangePackageResponse = DataResponse(
+  Type.Object({
+    oldPackage: PackageSummary,
+    newPackage: PackageSummary,
+    paymentsMoved: Type.Integer(),
+  }),
+);

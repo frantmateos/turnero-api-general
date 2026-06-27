@@ -11,6 +11,8 @@ import {
   AvailableForAppointmentResponse,
   AvailablePackagesQuery,
   AvailablePackagesResponse,
+  ChangePackageBody,
+  ChangePackageResponse,
   ClientPackagesParam,
   CreatePackageBody,
   LinkPackageBody,
@@ -118,6 +120,30 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
       await service.unlinkAppointmentFromPackage(requireTenantDb(req), req.params.id);
       return { ok: true };
     },
+  );
+
+  r.patch(
+    '/appointments/:id/change-package',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: AppointmentIdParam,
+        body: ChangePackageBody,
+        response: {
+          200: ChangePackageResponse,
+          400: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
+      },
+    },
+    async (req) => ({
+      data: await service.changeAppointmentPackage(
+        requireTenantDb(req),
+        req.params.id,
+        req.body.newPackageId,
+      ),
+    }),
   );
 
   r.get(

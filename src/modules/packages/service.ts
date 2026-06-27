@@ -2,8 +2,16 @@ import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
 import type { TenantDb } from '../../db/index.js';
-import { appointments, type Package, type PackagePayment } from '../../db/tenant/schema.js';
-import { eq } from 'drizzle-orm';
+import {
+  appointments,
+  packages,
+  packagePayments,
+  packageTreatments,
+  treatments,
+  type Package,
+  type PackagePayment,
+} from '../../db/tenant/schema.js';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
 import * as repo from './repository.js';
 import type { PackageBase } from './repository.js';
@@ -451,4 +459,166 @@ export async function useWithDetails(db: TenantDb, packageId: string, treatmentI
 
 export async function release(db: TenantDb, packageId: string, treatmentId: string): Promise<void> {
   await repo.releaseSession(db, packageId, treatmentId);
+}
+
+type PkgStatus = 'active' | 'completed' | 'cancelled';
+
+export async function changeAppointmentPackage(
+  db: TenantDb,
+  appointmentId: string,
+  newPackageId: string,
+): Promise<{
+  oldPackage: { id: string; name: string; usedSessions: number; status: PkgStatus };
+  newPackage: { id: string; name: string; usedSessions: number; status: PkgStatus };
+  paymentsMoved: number;
+}> {
+  return db.transaction(async (tx) => {
+    const [appt] = await tx
+      .select()
+      .from(appointments)
+      .where(eq(appointments.id, appointmentId))
+      .limit(1);
+    if (!appt) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+    if (!appt.packageId || !appt.packageTreatmentId) {
+      throw Errors.badRequest('El turno no tiene paquete vinculado', 'APPOINTMENT_NOT_LINKED_TO_PACKAGE');
+    }
+    if (appt.packageId === newPackageId) {
+      throw Errors.badRequest('El paquete seleccionado es el mismo que el actual', 'PACKAGE_SAME_AS_CURRENT');
+    }
+
+    const [[oldPkg], [newPkg], [oldTreatmentRow], [newTreatmentRow]] = await Promise.all([
+      tx
+        .select()
+        .from(packages)
+        .where(eq(packages.id, appt.packageId!))
+        .limit(1),
+      tx
+        .select()
+        .from(packages)
+        .where(and(eq(packages.id, newPackageId), isNull(packages.deletedAt)))
+        .limit(1),
+      tx
+        .select()
+        .from(packageTreatments)
+        .where(eq(packageTreatments.id, appt.packageTreatmentId))
+        .limit(1),
+      tx
+        .select()
+        .from(packageTreatments)
+        .where(
+          and(
+            eq(packageTreatments.packageId, newPackageId),
+            eq(packageTreatments.treatmentId, appt.treatmentId),
+          ),
+        )
+        .limit(1),
+    ]);
+
+    if (!newPkg) throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+    if (newPkg.clientId !== appt.clientId) {
+      throw Errors.badRequest(
+        'El paquete no pertenece al cliente de este turno',
+        'PACKAGE_CLIENT_MISMATCH',
+      );
+    }
+    if (newPkg.status !== 'active') {
+      throw Errors.badRequest('El paquete seleccionado no está activo', 'PACKAGE_NOT_ACTIVE');
+    }
+    if (!newTreatmentRow) {
+      throw Errors.badRequest(
+        'El paquete seleccionado no incluye el servicio de este turno',
+        'PACKAGE_TREATMENT_NOT_FOUND',
+      );
+    }
+    if (newTreatmentRow.sessionsUsed >= newTreatmentRow.sessionsCount) {
+      const [t] = await tx
+        .select({ name: treatments.name })
+        .from(treatments)
+        .where(eq(treatments.id, appt.treatmentId))
+        .limit(1);
+      throw Errors.conflict(
+        `El paquete seleccionado no tiene sesiones disponibles de ${t?.name ?? 'tratamiento'}`,
+        'PACKAGE_TREATMENT_EXHAUSTED',
+      );
+    }
+
+    const oldPackageId = appt.packageId;
+
+    // Release session from old package — skip if it was cancelled or soft-deleted,
+    // those are terminal states and don't need session counts adjusted.
+    const oldPkgIsActive = oldPkg && !oldPkg.deletedAt && oldPkg.status !== 'cancelled';
+    if (oldTreatmentRow && oldPkgIsActive) {
+      await tx
+        .update(packageTreatments)
+        .set({ sessionsUsed: sql`GREATEST(0, ${packageTreatments.sessionsUsed} - 1)` })
+        .where(eq(packageTreatments.id, oldTreatmentRow.id));
+      await tx
+        .update(packages)
+        .set({
+          usedSessions: sql`(SELECT COALESCE(SUM(sessions_used), 0) FROM package_treatments WHERE package_id = ${oldPackageId})::int`,
+          active: true,
+          status: 'active',
+        })
+        .where(eq(packages.id, oldPackageId));
+    }
+
+    // Consume session from new package
+    await tx
+      .update(packageTreatments)
+      .set({ sessionsUsed: sql`${packageTreatments.sessionsUsed} + 1` })
+      .where(eq(packageTreatments.id, newTreatmentRow.id));
+    await tx
+      .update(packages)
+      .set({
+        usedSessions: sql`(SELECT COALESCE(SUM(sessions_used), 0) FROM package_treatments WHERE package_id = ${newPackageId})::int`,
+        active: sql`(SELECT COALESCE(SUM(sessions_used), 0) FROM package_treatments WHERE package_id = ${newPackageId}) < ${packages.totalSessions}`,
+        status: sql`CASE WHEN (SELECT COALESCE(SUM(sessions_used), 0) FROM package_treatments WHERE package_id = ${newPackageId}) >= ${packages.totalSessions} THEN 'completed'::text ELSE 'active'::text END`,
+      })
+      .where(eq(packages.id, newPackageId));
+
+    // Move payments when we can unambiguously identify which payments belong to this
+    // appointment:
+    // - per_session + usedSessions === 1: only one session was ever used in this
+    //   package, so every packagePayment row is for this appointment.
+    // - full_payment + terminal state: the whole package was wrong, move everything.
+    // We don't move per_session payments when usedSessions > 1 because there's no
+    // appointmentId on packagePayments to know which payment is for which session.
+    const shouldMovePayments =
+      (oldPkg?.paymentMode === 'per_session' && oldPkg.usedSessions === 1) ||
+      (!oldPkgIsActive && oldPkg?.paymentMode === 'full_payment');
+    let paymentsMoved = 0;
+    if (shouldMovePayments) {
+      const moved = await tx
+        .update(packagePayments)
+        .set({ packageId: newPackageId })
+        .where(eq(packagePayments.packageId, oldPackageId))
+        .returning({ id: packagePayments.id });
+      paymentsMoved = moved.length;
+    }
+
+    // Update appointment
+    await tx
+      .update(appointments)
+      .set({ packageId: newPackageId, packageTreatmentId: newTreatmentRow.id })
+      .where(eq(appointments.id, appointmentId));
+
+    const [[updatedOld], [updatedNew]] = await Promise.all([
+      tx
+        .select({ id: packages.id, name: packages.name, usedSessions: packages.usedSessions, status: packages.status })
+        .from(packages)
+        .where(eq(packages.id, oldPackageId))
+        .limit(1),
+      tx
+        .select({ id: packages.id, name: packages.name, usedSessions: packages.usedSessions, status: packages.status })
+        .from(packages)
+        .where(eq(packages.id, newPackageId))
+        .limit(1),
+    ]);
+
+    return {
+      oldPackage: updatedOld! as { id: string; name: string; usedSessions: number; status: PkgStatus },
+      newPackage: updatedNew! as { id: string; name: string; usedSessions: number; status: PkgStatus },
+      paymentsMoved,
+    };
+  });
 }
