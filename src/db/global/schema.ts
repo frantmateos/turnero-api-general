@@ -1,4 +1,4 @@
-import { boolean, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -11,7 +11,13 @@ export const tenants = pgTable('tenants', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   slug: text('slug').unique().notNull(),
   trialEndsAt: timestamptz('trial_ends_at'),
-});
+  mpSubscriptionId: text('mp_subscription_id'),
+  subscriptionStatus: text('subscription_status'), // trialing | active | past_due | canceled | paused
+  trialReminderSentAt: timestamptz('trial_reminder_sent_at'),
+}, (t) => [
+  // El webhook de MP busca el tenant por mp_subscription_id en cada evento.
+  index('idx_tenants_mp_subscription_id').on(t.mpSubscriptionId),
+]);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),

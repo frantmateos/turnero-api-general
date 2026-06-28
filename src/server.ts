@@ -1,12 +1,15 @@
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
+import { Type } from '@sinclair/typebox';
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import { config, isDev } from './config/index.js';
 import { closeAll } from './db/index.js';
 import { AppError, sendError } from './lib/errors.js';
 import { tenantPlugin } from './lib/tenant.js';
+import { registerJobs } from './jobs/scheduler.js';
 import './types/index.js';
 
 import { authRoutes } from './modules/auth/router.js';
@@ -21,6 +24,8 @@ import { packageTemplatesRoutes } from './modules/package-templates/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
 import { salesRoutes } from './modules/sales/router.js';
+import { billingRoutes } from './modules/billing/router.js';
+import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -36,6 +41,13 @@ export async function buildApp(): Promise<FastifyInstance> {
     origin: config.corsOrigin,
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+  });
+  // El API no sirve HTML (CSP no aplica) y debe ser consumible cross-origin por
+  // el frontend. El resto de defaults de Helmet (X-Content-Type-Options,
+  // X-Frame-Options, HSTS, etc.) quedan activos.
+  await app.register(helmet, {
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
   });
   await app.register(cookie);
   await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: '15m' } });
@@ -87,6 +99,9 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get('/health', async () => ({ status: 'ok' }));
 
+  // Webhook público de MercadoPago — sin auth ni resolveTenant, fuera de /api/v1.
+  await app.register(mercadopagoWebhookRoutes);
+
   if (config.googleClientId && config.googleClientSecret) {
     await registerGoogleOAuth(app);
   }
@@ -97,6 +112,24 @@ export async function buildApp(): Promise<FastifyInstance> {
 
       await instance.register(
         async (tenantInstance: FastifyInstance): Promise<void> => {
+          // Valida :tenantId como UUID en toda ruta de este grupo. Evita que un
+          // valor inválido llegue a la DB y explote con un 500 de Postgres:
+          // Fastify responde 400 automáticamente. Se mergea en el params schema
+          // existente de cada ruta sin tocar los routers de cada módulo.
+          tenantInstance.addHook('onRoute', (routeOptions) => {
+            const schema = (routeOptions.schema ??= {}) as {
+              params?: { properties?: Record<string, unknown> };
+            };
+            const existingProps = schema.params?.properties ?? {};
+            // Type.Object marca todas las props listadas como requeridas, así que
+            // tanto tenantId como cualquier param existente (p.ej. id) quedan
+            // validados como requeridos.
+            schema.params = Type.Object({
+              ...existingProps,
+              tenantId: Type.String({ format: 'uuid' }),
+            });
+          });
+
           await tenantInstance.register(employeesRoutes);
           await tenantInstance.register(treatmentsRoutes);
           await tenantInstance.register(clientsRoutes);
@@ -108,6 +141,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(cashRegisterRoutes);
           await tenantInstance.register(reportsRoutes);
           await tenantInstance.register(settingsRoutes);
+          await tenantInstance.register(billingRoutes);
         },
         { prefix: '/:tenantId' },
       );
@@ -237,6 +271,7 @@ async function start(): Promise<void> {
   const app = await buildApp();
   try {
     await app.listen({ port: config.port, host: '0.0.0.0' });
+    registerJobs();
   } catch (err) {
     app.log.error(err);
     await closeAll();

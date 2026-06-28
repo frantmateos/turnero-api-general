@@ -29,10 +29,20 @@ function validatedJwtSecret(): string {
   return secret;
 }
 
-const corsOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
+// En producción exigimos CORS_ORIGIN explícito en lugar de caer silenciosamente
+// a localhost (que dejaría al frontend real sin acceso). En dev/test es opcional.
+const corsOrigin =
+  nodeEnv === 'production'
+    ? required('CORS_ORIGIN')
+    : process.env.CORS_ORIGIN ?? 'http://localhost:3000';
 
 if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(corsOrigin)) {
   console.warn(`[config] CORS_ORIGIN apunta a localhost en producción: ${corsOrigin}`);
+}
+
+// MercadoPago — opcional en dev/test, requerido en producción para billing.
+function mpVar(name: string): string | undefined {
+  return nodeEnv === 'production' ? required(name) : optional(name);
 }
 
 export const config = {
@@ -48,6 +58,9 @@ export const config = {
   // Google OAuth — opcional
   googleClientId: optional('GOOGLE_CLIENT_ID'),
   googleClientSecret: optional('GOOGLE_CLIENT_SECRET'),
+  // MercadoPago — opcional en dev/test, requerido en prod para billing
+  mpAccessToken: mpVar('MP_ACCESS_TOKEN'),
+  mpWebhookSecret: mpVar('MP_WEBHOOK_SECRET'),
 } as const;
 
 export const isDev = config.nodeEnv === 'development';
