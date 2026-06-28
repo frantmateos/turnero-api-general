@@ -64,7 +64,7 @@ export async function createSubscription(
         transaction_amount: PLAN_AMOUNT_ARS,
         currency_id: 'ARS',
       },
-      back_url: `https://turnos.mikangu.com/${tenantId}/settings/billing`,
+      back_url: `${config.appUrl}/${tenantId}/settings/billing`,
       payer_email: payerEmail,
       status: 'pending',
     }),
