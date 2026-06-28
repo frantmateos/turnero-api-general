@@ -42,6 +42,7 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     console.error(`[mp] Respuesta ${res.status} de MercadoPago (${path}):`, body);
+    console.error(`[mp] Error ${res.status} en ${path}: ${body}`);
     throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
   }
 
