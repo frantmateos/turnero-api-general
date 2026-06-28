@@ -122,7 +122,7 @@ describe('Auth', () => {
     expect(d.refreshToken).toBeTypeOf('string');
   });
 
-  it('register creates account and sends verification email', async () => {
+  it('register creates account and logs the user in', async () => {
     const email = `nuevo_${Date.now()}@test.com`;
     const res = await app.inject({
       method: 'POST',
@@ -136,7 +136,11 @@ describe('Auth', () => {
       },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.message).toContain('email');
+    // Registration auto-verifies and logs the user in (no email verification step).
+    expect(res.json().data.accessToken).toBeTruthy();
+    expect(res.json().data.tenantId).toBeTruthy();
+    expect(res.json().data.user.email).toBe(email);
+    expect(res.json().data.user.emailVerified).toBe(true);
 
     const [u] = await db.select().from(users).where(eq(users.email, email)).limit(1);
     if (u?.tenantId) {
@@ -263,7 +267,7 @@ describe('Session and tokens', () => {
     invalidateUserActiveCache(owner!.id);
   });
 
-  it('user without verified email cannot access dashboard', async () => {
+  it('user without verified email can still access dashboard (verification not enforced)', async () => {
     const unverifiedEmail = `unverified_${Date.now()}@test.com`;
     const passwordHash = await hashPassword(PASSWORD);
     await db.insert(users).values({
@@ -290,8 +294,8 @@ describe('Session and tokens', () => {
       url: tenantUrl('/employees'),
       headers: { authorization: `Bearer ${unverifiedToken}` },
     });
-    expect(res.statusCode).toBe(403);
-    expect(res.json().code).toBe('EMAIL_NOT_VERIFIED');
+    // Email verification is no longer enforced: access is granted.
+    expect(res.statusCode).toBe(200);
 
     await db.delete(users).where(eq(users.email, unverifiedEmail));
   });
@@ -329,11 +333,11 @@ describe('Packages', () => {
     expect(pkg.statusCode).toBe(200);
     const packageId = pkg.json().data.id;
 
-    const use1 = await authReq('POST', tenantUrl(`/packages/${packageId}/use`));
+    const use1 = await authReq('POST', tenantUrl(`/packages/${packageId}/use`), { treatmentId });
     expect(use1.statusCode).toBe(200);
     expect(use1.json().data.completed).toBe(true);
 
-    const use2 = await authReq('POST', tenantUrl(`/packages/${packageId}/use`));
+    const use2 = await authReq('POST', tenantUrl(`/packages/${packageId}/use`), { treatmentId });
     expect(use2.statusCode).toBe(409);
     expect(use2.json().code).toBe('PACKAGE_EXHAUSTED');
   });

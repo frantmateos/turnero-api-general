@@ -73,6 +73,7 @@ export const CreateAppointmentBody = Type.Object({
   treatmentId: Type.String({ format: 'uuid' }),
   employeeId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
   packageId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
+  packageTreatmentId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
   room: Type.Integer({ minimum: 1, maximum: 5 }),
   datetime: Type.String({ format: 'date-time' }),
   durationMinutes: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -84,7 +85,9 @@ export const UpdateAppointmentBody = Type.Partial(
   Type.Object({
     datetime: Type.String({ format: 'date-time' }),
     room: Type.Integer({ minimum: 1, maximum: 5 }),
-    employeeId: Type.String({ format: 'uuid' }),
+    treatmentId: Type.String({ format: 'uuid' }),
+    employeeId: Nullable(Type.String({ format: 'uuid' })),
+    price: Nullable(Type.Union([Type.Number({ minimum: 0 }), Type.String()])),
     notes: Nullable(Type.String()),
   }),
 );

@@ -9,7 +9,7 @@ import type { CreateProductBody, UpdateProductBody } from './schema.js';
 type ProductOut = Product & { lowStock: boolean };
 
 function withFlag(p: Product): ProductOut {
-  return { ...p, lowStock: p.stock < p.minStock };
+  return { ...p, lowStock: p.trackStock && p.stock < p.minStock };
 }
 
 export async function list(db: TenantDb): Promise<ProductOut[]> {

@@ -20,6 +20,7 @@ import { employeesRoutes } from './modules/employees/router.js';
 import { productsRoutes } from './modules/products/router.js';
 import { reportsRoutes } from './modules/reports/router.js';
 import { packagesRoutes } from './modules/packages/router.js';
+import { packageTemplatesRoutes } from './modules/package-templates/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
 import { salesRoutes } from './modules/sales/router.js';
@@ -133,6 +134,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(treatmentsRoutes);
           await tenantInstance.register(clientsRoutes);
           await tenantInstance.register(packagesRoutes);
+          await tenantInstance.register(packageTemplatesRoutes);
           await tenantInstance.register(appointmentsRoutes);
           await tenantInstance.register(productsRoutes);
           await tenantInstance.register(salesRoutes);

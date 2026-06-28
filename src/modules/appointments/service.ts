@@ -84,6 +84,7 @@ export async function create(db: TenantDb, body: Static<typeof CreateAppointment
     treatmentId: body.treatmentId,
     employeeId: body.employeeId ?? null,
     packageId: body.packageId ?? null,
+    packageTreatmentId: body.packageTreatmentId ?? null,
     room: body.room,
     datetime: start,
     durationMinutes: duration,
@@ -98,14 +99,19 @@ export async function create(db: TenantDb, body: Static<typeof CreateAppointment
 }
 
 export async function update(db: TenantDb, id: string, body: Static<typeof UpdateAppointmentBody>) {
-  const [existing, employeeExists] = await Promise.all([
+  const [existing, employeeExists, treatment] = await Promise.all([
     repo.findRaw(db, id),
     body.employeeId ? repo.employeeExists(db, body.employeeId) : Promise.resolve(true),
+    body.treatmentId ? repo.treatmentInfo(db, body.treatmentId) : Promise.resolve(null),
   ]);
   if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
 
   if (body.employeeId && !employeeExists) {
     throw Errors.notFound('Empleada no encontrada', 'EMPLOYEE_NOT_FOUND');
+  }
+
+  if (body.treatmentId && !treatment) {
+    throw Errors.notFound('Tratamiento no encontrado', 'TREATMENT_NOT_FOUND');
   }
 
   if (body.datetime || body.room !== undefined) {
@@ -117,10 +123,19 @@ export async function update(db: TenantDb, id: string, body: Static<typeof Updat
     }
   }
 
+  const newPrice =
+    body.price !== undefined
+      ? body.price != null ? toMoney(body.price) : null
+      : body.treatmentId && treatment
+        ? treatment.price
+        : undefined;
+
   await repo.update(db, id, {
     ...(body.datetime ? { datetime: new Date(body.datetime) } : {}),
     ...(body.room !== undefined ? { room: body.room } : {}),
-    ...(body.employeeId ? { employeeId: body.employeeId } : {}),
+    ...(body.treatmentId ? { treatmentId: body.treatmentId } : {}),
+    ...(body.employeeId !== undefined ? { employeeId: body.employeeId } : {}),
+    ...(newPrice !== undefined ? { price: newPrice } : {}),
     ...(body.notes !== undefined ? { notes: body.notes } : {}),
   });
 
@@ -146,14 +161,14 @@ export async function updateAttendance(
 
   if (attendance === 'present' && existing.attendance !== 'present' && existing.packageId) {
     try {
-      await usePackage(db, existing.packageId);
+      await usePackage(db, existing.packageId, existing.treatmentId);
     } catch {
       // Package exhausted: mark present anyway without blocking
     }
   }
 
   if (attendance === 'absent' && existing.attendance === 'present' && existing.packageId) {
-    await releasePackage(db, existing.packageId);
+    await releasePackage(db, existing.packageId, existing.treatmentId);
   }
 
   await repo.setAttendance(db, id, attendance);

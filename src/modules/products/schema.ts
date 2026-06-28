@@ -8,6 +8,7 @@ export const Product = Type.Object({
   price: Money,
   stock: Type.Integer(),
   minStock: Type.Integer(),
+  trackStock: Type.Boolean(),
   active: Type.Boolean(),
   lowStock: Type.Boolean(),
 });
@@ -21,6 +22,7 @@ export const CreateProductBody = Type.Object({
   price: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
   stock: Type.Optional(Type.Integer({ minimum: 0 })),
   minStock: Type.Optional(Type.Integer({ minimum: 0 })),
+  trackStock: Type.Optional(Type.Boolean()),
 });
 
 export const UpdateProductBody = Type.Partial(
@@ -30,6 +32,7 @@ export const UpdateProductBody = Type.Partial(
     price: Type.Union([Type.Number({ minimum: 0 }), Type.String()]),
     stock: Type.Integer({ minimum: 0 }),
     minStock: Type.Integer({ minimum: 0 }),
+    trackStock: Type.Boolean(),
     active: Type.Boolean(),
   }),
 );

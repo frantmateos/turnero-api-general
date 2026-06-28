@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { dateRange, dayRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
@@ -194,6 +194,7 @@ export async function pendingPayments(
   const conds: SQL[] = [
     eq(appointments.attendance, 'present'),
     inArray(appointments.paymentStatus, ['unpaid', 'partial']),
+    isNull(appointments.packageId),
   ];
   if (filters.clientId) conds.push(eq(appointments.clientId, filters.clientId));
 

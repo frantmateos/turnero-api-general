@@ -67,8 +67,11 @@ export const packages = pgTable('packages', {
     .notNull()
     .default(sql`CURRENT_DATE`),
   active: boolean('active').default(true).notNull(),
+  // active | completed | cancelled
+  status: text('status').$type<'active' | 'completed' | 'cancelled'>().default('active').notNull(),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
 });
 
 // Treatments allowed per package: defines which treatments can consume sessions
@@ -83,9 +86,40 @@ export const packageTreatments = pgTable(
     treatmentId: uuid('treatment_id')
       .references(() => treatments.id)
       .notNull(),
+    sessionsCount: integer('sessions_count').default(1).notNull(),
+    sessionsUsed: integer('sessions_used').default(0).notNull(),
   },
   (t) => ({
     uniqPackageTreatment: unique().on(t.packageId, t.treatmentId),
+  }),
+);
+
+// Reusable package definitions (tenant-level catalog). A template is instantiated
+// into a per-client `packages` row when assigned. Sessions are tracked per treatment.
+export const packageTemplates = pgTable('package_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  description: text('description'),
+  basePrice: numeric('base_price', { precision: 10, scale: 2 }),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
+});
+
+export const packageTemplateTreatments = pgTable(
+  'package_template_treatments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    packageTemplateId: uuid('package_template_id')
+      .references(() => packageTemplates.id, { onDelete: 'cascade' })
+      .notNull(),
+    treatmentId: uuid('treatment_id')
+      .references(() => treatments.id)
+      .notNull(),
+    sessionsCount: integer('sessions_count').notNull(),
+  },
+  (t) => ({
+    uniqTemplateTreatment: unique().on(t.packageTemplateId, t.treatmentId),
   }),
 );
 
@@ -97,6 +131,7 @@ export const appointments = pgTable('appointments', {
     .notNull(),
   employeeId: uuid('employee_id').references(() => employees.id), // nullable
   packageId: uuid('package_id').references(() => packages.id), // nullable
+  packageTreatmentId: uuid('package_treatment_id').references(() => packageTreatments.id), // nullable
   room: integer('room').notNull(), // 1 to N
   datetime: timestamp('datetime', { withTimezone: true }).notNull(),
   durationMinutes: integer('duration_minutes').notNull(),
@@ -132,6 +167,7 @@ export const packagePayments = pgTable('package_payments', {
   method: text('method').notNull(), // cash|transfer|debit|credit|mercadopago
   date: timestamptz('date').defaultNow().notNull(),
   notes: text('notes'),
+  registeredBy: uuid('registered_by'), // user UUID (global schema, no FK constraint)
 });
 
 export const products = pgTable('products', {
@@ -141,6 +177,9 @@ export const products = pgTable('products', {
   price: numeric('price', { precision: 10, scale: 2 }).notNull(),
   stock: integer('stock').default(0).notNull(),
   minStock: integer('min_stock').default(5).notNull(),
+  // When false, the product is sold without stock control: sales don't check or
+  // decrement stock, and low-stock alerts are suppressed.
+  trackStock: boolean('track_stock').default(true).notNull(),
   active: boolean('active').default(true).notNull(),
 });
 
@@ -206,6 +245,8 @@ export type Treatment = typeof treatments.$inferSelect;
 export type Client = typeof clients.$inferSelect;
 export type Package = typeof packages.$inferSelect;
 export type PackageTreatment = typeof packageTreatments.$inferSelect;
+export type PackageTemplate = typeof packageTemplates.$inferSelect;
+export type PackageTemplateTreatment = typeof packageTemplateTreatments.$inferSelect;
 export type Appointment = typeof appointments.$inferSelect;
 export type AppointmentPayment = typeof appointmentPayments.$inferSelect;
 export type PackagePayment = typeof packagePayments.$inferSelect;
