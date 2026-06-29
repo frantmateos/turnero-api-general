@@ -1,6 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { config } from '../../config/index.js';
 import { AppError } from '../../lib/errors.js';
+import { moduleLogger } from '../../lib/logger.js';
+
+const log = moduleLogger('mp');
+
+// Enmascara identificadores en el path para no loguear card tokens ni ids de
+// recursos sensibles (p. ej. /v1/card_tokens/abc -> /v1/card_tokens/:id).
+function sanitizePath(path: string): string {
+  return path
+    .replace(/(\/card_tokens\/)[^/?]+/, '$1:id')
+    .replace(/(\/preapproval\/)[^/?]+/, '$1:id')
+    .replace(/(\/authorized_payments\/)[^/?]+/, '$1:id')
+    .replace(/(\/payments\/)[^/?]+/, '$1:id');
+}
 
 const MP_BASE_URL = 'https://api.mercadopago.com';
 const PLAN_AMOUNT_ARS = 500; // TODO: restaurar a 50000 — bajado temporalmente para prueba en producción
@@ -133,13 +146,20 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
       },
     });
   } catch (err) {
-    console.error('[mp] Error de red llamando a MercadoPago:', err);
+    log.error({ err, method, op: sanitizePath(path) }, 'Error de red llamando a MercadoPago');
     throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
   }
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    console.error(`[mp] Respuesta ${res.status} de MercadoPago (${path}):`, body);
+    // No logueamos el body crudo ni el path con ids (puede traer datos de tarjeta
+    // / card token). Solo status + path saneado.
+    const meta = { status: res.status, method, op: sanitizePath(path) };
+    if (res.status >= 500) {
+      log.error(meta, 'Respuesta 5xx de MercadoPago');
+    } else {
+      log.warn(meta, 'Respuesta no-ok de MercadoPago');
+    }
 
     // Un 4xx en una operación de cobro (POST/PUT preapproval) es un rechazo de
     // tarjeta: lo devolvemos como 400 con un mensaje accionable para el pagador.
@@ -183,7 +203,7 @@ export async function createSubscription(
   });
 
   if (!sub.init_point) {
-    console.error('[mp] preapproval creado sin init_point:', sub.id);
+    log.error({ subscriptionId: sub.id }, 'preapproval creado sin init_point');
     throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
   }
 

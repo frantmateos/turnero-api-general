@@ -22,7 +22,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       preHandler: billingGuard,
       schema: { response: { 200: SubscribeResponse, 404: ErrorResponse, 409: ErrorResponse } },
     },
-    async (req) => ({ data: await service.subscribe(req.tenant!) }),
+    async (req) => ({ data: await service.subscribe(req.tenant!, req.log) }),
   );
 
   r.post(
@@ -38,6 +38,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       data: await service.subscribeAuthorized(
         req.tenant!,
         req.body.cardTokenId,
+        req.log,
         req.body.payerEmail,
       ),
     }),
@@ -53,7 +54,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.updatePaymentMethod(req.tenant!, req.body.cardTokenId),
+      data: await service.updatePaymentMethod(req.tenant!, req.body.cardTokenId, req.log),
     }),
   );
 
@@ -63,7 +64,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       preHandler: billingGuard,
       schema: { response: { 200: CancelResponse, 403: ErrorResponse, 409: ErrorResponse } },
     },
-    async (req) => ({ data: await service.cancel(req.tenant!, req.user.role) }),
+    async (req) => ({ data: await service.cancel(req.tenant!, req.user.role, req.log) }),
   );
 
   r.get(

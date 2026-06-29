@@ -47,6 +47,8 @@ export async function authenticate(req: FastifyRequest, _reply: FastifyReply): P
   if (!(await isUserActive(req.user.userId))) {
     throw new AppError(401, 'USER_INACTIVE', 'La cuenta no está activa');
   }
+  // Liga userId/role a todos los logs de este request (incluido el de respuesta).
+  req.log = req.log.child({ userId: req.user.userId, role: req.user.role });
 }
 
 // Garantiza que el tenantDb fue resuelto por el middleware de tenant.

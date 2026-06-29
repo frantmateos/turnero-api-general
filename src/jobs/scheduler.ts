@@ -1,8 +1,10 @@
 import cron, { type ScheduledTask } from 'node-cron';
+import { moduleLogger } from '../lib/logger.js';
 import { runTrialEnforcement } from './trial-enforcement.job.js';
 import { runTrialReminder } from './trial-reminder.job.js';
 import { runPastDueEnforcement } from './past-due-enforcement.job.js';
 
+const log = moduleLogger('scheduler');
 const TIMEZONE = 'America/Argentina/Buenos_Aires';
 const DAILY_AT_MIDNIGHT = '0 0 * * *'; // 00:00 hora Argentina (inicio del día)
 
@@ -13,7 +15,7 @@ export function registerJobs(): ScheduledTask[] {
     DAILY_AT_MIDNIGHT,
     () => {
       void runTrialEnforcement().catch((err) =>
-        console.error('[trial-enforcement] Job falló:', err),
+        log.error({ err, job: 'trial-enforcement' }, 'Job falló'),
       );
     },
     { timezone: TIMEZONE, name: 'trial-enforcement' },
@@ -22,7 +24,9 @@ export function registerJobs(): ScheduledTask[] {
   const reminder = cron.schedule(
     DAILY_AT_MIDNIGHT,
     () => {
-      void runTrialReminder().catch((err) => console.error('[trial-reminder] Job falló:', err));
+      void runTrialReminder().catch((err) =>
+        log.error({ err, job: 'trial-reminder' }, 'Job falló'),
+      );
     },
     { timezone: TIMEZONE, name: 'trial-reminder' },
   );
@@ -31,12 +35,12 @@ export function registerJobs(): ScheduledTask[] {
     DAILY_AT_MIDNIGHT,
     () => {
       void runPastDueEnforcement().catch((err) =>
-        console.error('[past-due-enforcement] Job falló:', err),
+        log.error({ err, job: 'past-due-enforcement' }, 'Job falló'),
       );
     },
     { timezone: TIMEZONE, name: 'past-due-enforcement' },
   );
 
-  console.log('[scheduler] Jobs registrados (00:00 ART, diario)');
+  log.info('Jobs programados (00:00 ART, diario)');
   return [enforcement, reminder, pastDue];
 }

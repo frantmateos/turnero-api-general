@@ -2,7 +2,9 @@ import { and, eq, lt, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants } from '../db/global/schema.js';
 import { invalidateTenantCache } from '../lib/tenant.js';
+import { moduleLogger } from '../lib/logger.js';
 
+const log = moduleLogger('past-due-enforcement');
 const GRACE_DAYS = 7;
 
 async function findExpiredGracePeriods() {
@@ -28,6 +30,7 @@ async function blockGraceExpired(id: string): Promise<void> {
 // ya venció. Un fallo en un tenant individual se logea sin cortar el resto.
 export async function runPastDueEnforcement(): Promise<void> {
   const expired = await findExpiredGracePeriods();
+  log.info({ candidates: expired.length }, 'Past-due enforcement iniciado');
   let blocked = 0;
 
   for (const tenant of expired) {
@@ -35,9 +38,9 @@ export async function runPastDueEnforcement(): Promise<void> {
       await blockGraceExpired(tenant.id);
       blocked += 1;
     } catch (err) {
-      console.error(`[past-due-enforcement] Error bloqueando tenant ${tenant.id}:`, err);
+      log.error({ err, tenantId: tenant.id }, 'Error bloqueando tenant');
     }
   }
 
-  console.log(`[past-due-enforcement] ${blocked} tenant(s) bloqueados por gracia vencida`);
+  log.info({ blocked }, 'Past-due enforcement completado: tenants bloqueados por gracia vencida');
 }

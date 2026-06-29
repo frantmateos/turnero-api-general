@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
@@ -125,7 +126,12 @@ export async function listAvailable(db: TenantDb, clientId: string, treatmentId:
   }));
 }
 
-export async function create(db: TenantDb, data: Static<typeof CreatePackageBody>, userId?: string) {
+export async function create(
+  db: TenantDb,
+  data: Static<typeof CreatePackageBody>,
+  log: FastifyBaseLogger,
+  userId?: string,
+) {
   const clientOk = await repo.clientExists(db, data.clientId);
   if (!clientOk) throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
 
@@ -214,6 +220,16 @@ export async function create(db: TenantDb, data: Static<typeof CreatePackageBody
     });
   }
 
+  log.info(
+    {
+      packageId: created.id,
+      clientId: data.clientId,
+      totalSessions,
+      paymentMode: data.paymentMode,
+    },
+    'Paquete creado',
+  );
+
   const full = await assembleOne(db, created.id);
   return full!;
 }
@@ -283,6 +299,7 @@ export async function registerPayment(
   packageId: string,
   data: Static<typeof RegisterPaymentBody>,
   localDate: string,
+  log: FastifyBaseLogger,
   userId?: string,
 ): Promise<PackageFull> {
   const existing = await repo.findRaw(db, packageId);
@@ -302,6 +319,10 @@ export async function registerPayment(
     notes: data.notes ?? null,
     registeredBy: userId ?? null,
   });
+  log.info(
+    { packageId, amount: Number(data.amount), method: data.method },
+    'Pago de paquete registrado',
+  );
 
   const full = await assembleOne(db, packageId);
   return full!;
@@ -326,7 +347,11 @@ export async function deletePayment(
   return full!;
 }
 
-export async function cancelPackage(db: TenantDb, id: string): Promise<PackageFull> {
+export async function cancelPackage(
+  db: TenantDb,
+  id: string,
+  log: FastifyBaseLogger,
+): Promise<PackageFull> {
   const existing = await repo.findRaw(db, id);
   if (!existing || existing.deletedAt) {
     throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
@@ -336,6 +361,7 @@ export async function cancelPackage(db: TenantDb, id: string): Promise<PackageFu
   }
 
   await repo.update(db, id, { status: 'cancelled', active: false });
+  log.info({ packageId: id }, 'Paquete cancelado');
   const full = await assembleOne(db, id);
   return full!;
 }

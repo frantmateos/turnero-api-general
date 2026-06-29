@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
@@ -263,6 +264,7 @@ export async function open(
   db: TenantDb,
   body: Static<typeof OpenCashRegisterBody>,
   userId: string,
+  log: FastifyBaseLogger,
 ) {
   const existing = await repo.findByDate(db, body.date!);
   if (existing) {
@@ -275,6 +277,7 @@ export async function open(
     openingNotes: body.openingNotes ?? null,
     openedById: userId,
   });
+  log.info({ cashRegisterId: cashRegister.id, date: body.date }, 'Caja abierta');
   return buildState(db, cashRegister);
 }
 
@@ -282,6 +285,7 @@ export async function close(
   db: TenantDb,
   body: Static<typeof CloseCashRegisterBody>,
   userId: string,
+  log: FastifyBaseLogger,
 ) {
   const cashRegister = await repo.findByDate(db, body.date!);
   if (!cashRegister)
@@ -294,10 +298,17 @@ export async function close(
     closingNotes: body.closingNotes ?? null,
     closedById: userId,
   });
+  log.info({ cashRegisterId: cashRegister.id, date: body.date }, 'Caja cerrada');
   return buildState(db, closed!);
 }
 
-export async function reopenToday(db: TenantDb, localDate: string, userId: string, role: string) {
+export async function reopenToday(
+  db: TenantDb,
+  localDate: string,
+  userId: string,
+  role: string,
+  log: FastifyBaseLogger,
+) {
   if (role !== 'owner' && role !== 'admin') {
     throw Errors.forbidden('Solo owner o admin pueden reabrir la caja', 'INSUFFICIENT_ROLE');
   }
@@ -310,6 +321,7 @@ export async function reopenToday(db: TenantDb, localDate: string, userId: strin
   const mark = `[Reabierta por ${userId}]`;
   const note = `${cashRegister.closingNotes ? `${cashRegister.closingNotes}\n` : ''}${mark}`;
   const reopened = await repo.reopen(db, cashRegister.id, note);
+  log.info({ cashRegisterId: cashRegister.id, date: localDate }, 'Caja reabierta');
   return buildState(db, reopened!);
 }
 
@@ -364,6 +376,7 @@ export async function recordExpense(
   db: TenantDb,
   body: Static<typeof RecordExpenseBody>,
   userId: string,
+  log: FastifyBaseLogger,
 ) {
   const cashRegister = await repo.findToday(db);
   if (!cashRegister)
@@ -387,6 +400,10 @@ export async function recordExpense(
     description,
     recordedById: userId,
   });
+  log.info(
+    { cashRegisterId: cashRegister.id, expenseId: expense.id, type: body.type, amount },
+    'Egreso de caja registrado',
+  );
   return toExpenseResponse(expense);
 }
 

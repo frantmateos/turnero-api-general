@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { Tenant } from '../../db/global/schema.js';
 import { Errors } from '../../lib/errors.js';
 import { findOwnerContact } from '../../jobs/trial-repository.js';
@@ -31,7 +32,11 @@ function isValidEmail(email: string): boolean {
 // Persiste los datos no sensibles de la tarjeta para mostrarle al cliente qué
 // tarjeta quedó cobrando. Best-effort: nunca interrumpe el alta/actualización de
 // la suscripción (mostrar la tarjeta es secundario frente a cobrar).
-async function persistPaymentMethod(tenantId: string, card: MpCardToken | null): Promise<void> {
+async function persistPaymentMethod(
+  tenantId: string,
+  card: MpCardToken | null,
+  log: FastifyBaseLogger,
+): Promise<void> {
   if (!card) return;
   try {
     await upsertPaymentMethod(tenantId, {
@@ -41,11 +46,14 @@ async function persistPaymentMethod(tenantId: string, card: MpCardToken | null):
       expYear: card.expiration_year ?? null,
     });
   } catch (err) {
-    console.error('[billing] No se pudo guardar la tarjeta del tenant:', err);
+    log.warn({ err, tenantId }, 'No se pudo guardar la tarjeta del tenant');
   }
 }
 
-export async function subscribe(tenant: Tenant): Promise<{ checkoutUrl: string }> {
+export async function subscribe(
+  tenant: Tenant,
+  log: FastifyBaseLogger,
+): Promise<{ checkoutUrl: string }> {
   if (!SUBSCRIBABLE_PLANS.has(tenant.plan)) {
     throw Errors.conflict('El consultorio ya tiene una suscripción activa', 'ALREADY_SUBSCRIBED');
   }
@@ -61,7 +69,10 @@ export async function subscribe(tenant: Tenant): Promise<{ checkoutUrl: string }
         return { checkoutUrl: existing.init_point };
       }
     } catch (err) {
-      console.warn('[billing] No se pudo consultar la suscripción pending, se creará una nueva:', err);
+      log.warn(
+        { err, tenantId: tenant.id },
+        'No se pudo consultar la suscripción pending; se creará una nueva',
+      );
     }
   }
 
@@ -78,6 +89,7 @@ export async function subscribe(tenant: Tenant): Promise<{ checkoutUrl: string }
 
   const { subscriptionId, initPoint } = await createSubscription(tenant.id, owner.email);
   await setSubscriptionPending(tenant.id, subscriptionId);
+  log.info({ tenantId: tenant.id, subscriptionId }, 'Suscripción iniciada (redirect)');
 
   return { checkoutUrl: initPoint };
 }
@@ -87,6 +99,7 @@ export async function subscribe(tenant: Tenant): Promise<{ checkoutUrl: string }
 export async function subscribeAuthorized(
   tenant: Tenant,
   cardTokenId: string,
+  log: FastifyBaseLogger,
   payerEmailInput?: string,
 ): Promise<{ ok: boolean }> {
   if (!SUBSCRIBABLE_PLANS.has(tenant.plan)) {
@@ -117,7 +130,7 @@ export async function subscribeAuthorized(
   // Leemos los datos de la tarjeta antes de crear la suscripción (el token sigue
   // siendo válido) y los persistimos recién si la creación tuvo éxito.
   const card = await getCardToken(cardTokenId).catch((err) => {
-    console.error('[billing] No se pudo leer el card token:', err);
+    log.warn({ err, tenantId: tenant.id }, 'No se pudo leer el card token');
     return null;
   });
 
@@ -127,7 +140,8 @@ export async function subscribeAuthorized(
     cardTokenId,
   );
   await setSubscriptionPending(tenant.id, subscriptionId);
-  await persistPaymentMethod(tenant.id, card);
+  await persistPaymentMethod(tenant.id, card, log);
+  log.info({ tenantId: tenant.id, subscriptionId }, 'Suscripción autorizada creada');
 
   return { ok: true };
 }
@@ -138,6 +152,7 @@ export async function subscribeAuthorized(
 export async function updatePaymentMethod(
   tenant: Tenant,
   cardTokenId: string,
+  log: FastifyBaseLogger,
 ): Promise<{ ok: boolean }> {
   const needsUpdate = tenant.subscriptionStatus === 'past_due' || tenant.plan === 'paused';
   if (!needsUpdate) {
@@ -151,18 +166,23 @@ export async function updatePaymentMethod(
   }
 
   const card = await getCardToken(cardTokenId).catch((err) => {
-    console.error('[billing] No se pudo leer el card token:', err);
+    log.warn({ err, tenantId: tenant.id }, 'No se pudo leer el card token');
     return null;
   });
 
   await updateSubscriptionCard(tenant.mpSubscriptionId, cardTokenId);
   await setPaymentMethodUpdating(tenant.id);
-  await persistPaymentMethod(tenant.id, card);
+  await persistPaymentMethod(tenant.id, card, log);
+  log.info({ tenantId: tenant.id }, 'Método de pago actualizado');
 
   return { ok: true };
 }
 
-export async function cancel(tenant: Tenant, role: string): Promise<{ ok: boolean }> {
+export async function cancel(
+  tenant: Tenant,
+  role: string,
+  log: FastifyBaseLogger,
+): Promise<{ ok: boolean }> {
   if (role !== 'owner') {
     throw Errors.forbidden('Solo el owner puede cancelar la suscripción', 'INSUFFICIENT_ROLE');
   }
@@ -172,6 +192,7 @@ export async function cancel(tenant: Tenant, role: string): Promise<{ ok: boolea
 
   await cancelSubscription(tenant.mpSubscriptionId);
   await setCanceled(tenant.id);
+  log.info({ tenantId: tenant.id }, 'Suscripción cancelada');
 
   return { ok: true };
 }

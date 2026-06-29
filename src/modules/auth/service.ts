@@ -1,4 +1,5 @@
 import * as nodeCrypto from 'node:crypto';
+import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { hashPassword, verifyPassword } from '../../lib/auth.js';
 import { AppError, Errors } from '../../lib/errors.js';
@@ -20,7 +21,11 @@ import {
 } from './repository.js';
 import type { RegisterTenantBody } from './schema.js';
 
-export async function login(email: string, password: string): Promise<User> {
+export async function login(
+  email: string,
+  password: string,
+  log: FastifyBaseLogger,
+): Promise<User> {
   const user = await findUserByEmail(email);
   if (!user || !user.active) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Email o contraseña incorrectos');
@@ -32,11 +37,13 @@ export async function login(email: string, password: string): Promise<User> {
   if (!ok) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Email o contraseña incorrectos');
   }
+  log.info({ userId: user.id, tenantId: user.tenantId }, 'Login exitoso');
   return user;
 }
 
 export async function registerTenant(
   data: Static<typeof RegisterTenantBody>,
+  log: FastifyBaseLogger,
 ): Promise<{ user: User; tenantId: string }> {
   const { businessName, email, password, firstName, lastName } = data;
 
@@ -98,14 +105,16 @@ export async function registerTenant(
 
     await applyTenantSchemaDdl(schemaName);
   } catch (err) {
+    log.error({ err, schemaName }, 'Fallo provisionando tenant: revirtiendo schema');
     await sql.unsafe(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => undefined);
     throw err;
   }
 
+  log.info({ tenantId: tenantId!, userId: createdUser!.id }, 'Tenant provisionado (registro)');
   return { user: createdUser!, tenantId: tenantId! };
 }
 
-export async function forgotPassword(email: string): Promise<void> {
+export async function forgotPassword(email: string, log: FastifyBaseLogger): Promise<void> {
   const user = await findUserByEmail(email);
   if (!user || !user.active) return;
 
@@ -118,11 +127,15 @@ export async function forgotPassword(email: string): Promise<void> {
   });
 
   await sendPasswordResetEmail(email, resetToken).catch((err) => {
-    console.error('[auth] Error enviando email de reset:', err);
+    log.warn({ err, userId: user.id }, 'Error enviando email de reset');
   });
 }
 
-export async function resetPassword(token: string, newPassword: string): Promise<void> {
+export async function resetPassword(
+  token: string,
+  newPassword: string,
+  log: FastifyBaseLogger,
+): Promise<void> {
   const user = await findUserByPasswordResetToken(token);
   if (!user) {
     throw new AppError(404, 'TOKEN_NOT_FOUND', 'Link de recuperación inválido');
@@ -137,6 +150,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
     passwordResetExpiresAt: null,
   });
   revokeAllForUser(user.id);
+  log.info({ userId: user.id }, 'Contraseña restablecida');
 }
 
 

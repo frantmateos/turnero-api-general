@@ -37,6 +37,8 @@ const corsOrigin =
     : process.env.CORS_ORIGIN ?? 'http://localhost:3000';
 
 if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(corsOrigin)) {
+  // Excepción: bootstrap previo a la creación del logger (lib/logger importa
+  // config → no se puede importar el logger acá sin un ciclo). Queda console.warn.
   console.warn(`[config] CORS_ORIGIN apunta a localhost en producción: ${corsOrigin}`);
 }
 
@@ -62,6 +64,9 @@ export const config = {
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: validatedJwtSecret(),
   nodeEnv,
+  // Nivel de log. En test silenciamos; en prod default 'info'; configurable por
+  // LOG_LEVEL (fatal|error|warn|info|debug|trace|silent).
+  logLevel: nodeEnv === 'test' ? 'silent' : process.env.LOG_LEVEL ?? 'info',
   port: Number(process.env.PORT ?? 3001),
   corsOrigin,
   appUrl: validatedAppUrl(),

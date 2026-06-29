@@ -110,10 +110,12 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.recordPayment(requireTenantDb(req), req.params.id, {
-        ...req.body,
-        localDate: await resolveLocalDate(req, req.body.localDate),
-      }),
+      data: await service.recordPayment(
+        requireTenantDb(req),
+        req.params.id,
+        { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) },
+        req.log,
+      ),
     }),
   );
 

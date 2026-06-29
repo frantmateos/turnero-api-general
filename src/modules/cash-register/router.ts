@@ -63,7 +63,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.open(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId),
+      data: await service.open(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId, req.log),
     }),
   );
 
@@ -77,7 +77,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.close(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId),
+      data: await service.close(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId, req.log),
     }),
   );
 
@@ -91,7 +91,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.reopenToday(requireTenantDb(req), await resolveLocalDate(req, req.query.date), req.user.userId, req.user.role),
+      data: await service.reopenToday(requireTenantDb(req), await resolveLocalDate(req, req.query.date), req.user.userId, req.user.role, req.log),
     }),
   );
 
@@ -121,7 +121,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.recordExpense(requireTenantDb(req), req.body, req.user.userId),
+      data: await service.recordExpense(requireTenantDb(req), req.body, req.user.userId, req.log),
     }),
   );
 

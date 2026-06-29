@@ -1,5 +1,8 @@
 import { Resend } from 'resend';
 import { config } from '../config/index.js';
+import { moduleLogger } from './logger.js';
+
+const log = moduleLogger('email');
 
 function getResend(): Resend | null {
   if (!config.resendApiKey) return null;
@@ -61,12 +64,12 @@ function small(text: string): string {
 async function sendEmail(to: string, subject: string, html: string): Promise<void> {
   const resend = getResend();
   if (!resend) {
-    console.log(`[email] RESEND_API_KEY no configurado. Email para ${to}:`);
-    console.log(`[email] Asunto: ${subject}`);
-    console.log(`[email] Link: ${html.match(/href="([^"]+)"/)?.[1] ?? '(sin link)'}`);
+    // No logueamos el link: contiene tokens (reset) en la URL.
+    log.warn({ to, subject }, 'Email no enviado: RESEND_API_KEY ausente');
     return;
   }
   await resend.emails.send({ from: config.emailFrom, to, subject, html });
+  log.info({ to, subject }, 'Email enviado');
 }
 
 // ─── Email 1: Recuperar contraseña ───────────────────────────────────────────

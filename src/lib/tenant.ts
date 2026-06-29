@@ -75,6 +75,7 @@ async function attachTenant(req: FastifyRequest, allowInactive: boolean): Promis
     }
     req.tenant = tenant;
     req.tenantDb = getTenantDb(tenant.schemaName);
+    req.log = req.log.child({ tenantId: tenant.id });
     return;
   }
 
@@ -88,6 +89,7 @@ async function attachTenant(req: FastifyRequest, allowInactive: boolean): Promis
     }
     req.tenant = tenant;
     req.tenantDb = getTenantDb(tenant.schemaName);
+    req.log = req.log.child({ tenantId: tenant.id });
     return;
   }
 
