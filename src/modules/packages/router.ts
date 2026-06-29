@@ -169,7 +169,7 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
       schema: { body: CreatePackageBody, response: { 200: PackageResponse, 404: ErrorResponse } },
     },
     async (req) => ({
-      data: await service.create(requireTenantDb(req), req.body, req.user?.userId),
+      data: await service.create(requireTenantDb(req), req.body, req.log, req.user?.userId),
     }),
   );
 
@@ -213,7 +213,7 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.cancelPackage(requireTenantDb(req), req.params.id),
+      data: await service.cancelPackage(requireTenantDb(req), req.params.id, req.log),
     }),
   );
 
@@ -233,6 +233,7 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
         req.params.id,
         req.body,
         await resolveLocalDate(req, undefined),
+        req.log,
         req.user?.userId,
       ),
     }),

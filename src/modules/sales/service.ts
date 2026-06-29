@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
@@ -10,7 +11,11 @@ export function list(db: TenantDb, query: Static<typeof ListSalesQuery>) {
   return repo.list(db, query);
 }
 
-export async function create(db: TenantDb, body: Static<typeof CreateSaleBody>) {
+export async function create(
+  db: TenantDb,
+  body: Static<typeof CreateSaleBody>,
+  log: FastifyBaseLogger,
+) {
   const [, product] = await Promise.all([
     ensureCashRegisterOpenToday(db, body.localDate!),
     repo.findActiveProduct(db, body.productId),
@@ -65,6 +70,11 @@ export async function create(db: TenantDb, body: Static<typeof CreateSaleBody>) 
     throw Errors.conflict('Stock insuficiente para la venta', 'INSUFFICIENT_STOCK');
   }
 
+  log.info(
+    { saleId, productId: body.productId, quantity, total, paymentStatus: body.paymentStatus },
+    'Venta creada',
+  );
+
   const sale = await repo.findById(db, saleId);
   return sale!;
 }
@@ -73,6 +83,7 @@ export async function recordPayment(
   db: TenantDb,
   id: string,
   body: Static<typeof RecordSalePaymentBody>,
+  log: FastifyBaseLogger,
 ) {
   const [, sale] = await Promise.all([ensureCashRegisterOpenToday(db, body.localDate!), repo.findById(db, id)]);
   if (!sale) throw Errors.notFound('Venta no encontrada', 'SALE_NOT_FOUND');
@@ -95,6 +106,7 @@ export async function recordPayment(
     method: body.method,
     notes: body.notes ?? null,
   });
+  log.info({ saleId: id, amount, method: body.method }, 'Pago de venta registrado');
 
   const updated = await repo.findById(db, id);
   return updated!;

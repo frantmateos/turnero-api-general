@@ -3,10 +3,16 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
 import rateLimit from '@fastify/rate-limit';
+import { randomUUID } from 'node:crypto';
 import { Type } from '@sinclair/typebox';
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
-import { config, isDev } from './config/index.js';
+import Fastify, {
+  type FastifyBaseLogger,
+  type FastifyError,
+  type FastifyInstance,
+} from 'fastify';
+import { config } from './config/index.js';
 import { closeAll } from './db/index.js';
+import { logger } from './lib/logger.js';
 import { AppError, sendError } from './lib/errors.js';
 import { tenantPlugin } from './lib/tenant.js';
 import { registerJobs } from './jobs/scheduler.js';
@@ -29,12 +35,19 @@ import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
-    logger:
-      config.nodeEnv === 'test'
-        ? false
-        : isDev
-          ? { transport: { target: 'pino-pretty' } }
-          : { level: 'info' },
+    // En test desactivamos el logging; fuera de test usamos la instancia Pino
+    // compartida (misma config/redacts que los jobs y el resto del código).
+    // Cast a FastifyBaseLogger: pasar la instancia pino concreta haría que
+    // Fastify infiera el tipo `Logger` (pino) en vez del `FastifyBaseLogger` por
+    // defecto, rompiendo la asignación a FastifyInstance en el resto del archivo.
+    ...(config.nodeEnv === 'test'
+      ? { logger: false }
+      : { loggerInstance: logger as FastifyBaseLogger }),
+    // Honra un x-request-id entrante (mismo header que usa el webhook de MP) para
+    // correlacionar entre servicios; si no viene, genera un UUID.
+    requestIdHeader: 'x-request-id',
+    requestIdLogLabel: 'reqId',
+    genReqId: () => randomUUID(),
   });
 
   await app.register(cors, {
@@ -80,16 +93,26 @@ export async function buildApp(): Promise<FastifyInstance> {
   );
 
   app.setErrorHandler((error: FastifyError, req, reply) => {
+    const ctx = { method: req.method, url: req.url };
+
     if (error instanceof AppError) {
+      // 5xx de negocio: error con stack. 4xx: warn con contexto, sin stack ruidoso.
+      if (error.status >= 500) {
+        req.log.error({ err: error, code: error.code, ...ctx }, 'AppError 5xx');
+      } else {
+        req.log.warn({ code: error.code, ...ctx }, error.message);
+      }
       return sendError(reply, error.status, error.code, error.message);
     }
     if (error.validation) {
+      req.log.warn({ code: 'VALIDATION_ERROR', ...ctx }, error.message);
       return sendError(reply, 400, 'VALIDATION_ERROR', error.message);
     }
     if (error.statusCode === 401) {
+      req.log.warn({ code: 'UNAUTHORIZED', ...ctx }, error.message);
       return sendError(reply, 401, 'UNAUTHORIZED', error.message);
     }
-    req.log.error(error);
+    req.log.error({ err: error, code: 'INTERNAL_ERROR', ...ctx }, 'Unhandled error');
     return sendError(reply, 500, 'INTERNAL_ERROR', 'Error interno del servidor');
   });
 
@@ -261,7 +284,7 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
         `${config.appUrl}/${user.tenantId}/agenda?access_token=${jwtAccessToken}&refresh_token=${refreshToken}`,
       );
     } catch (err) {
-      req.log.error(err, 'Google OAuth callback error');
+      req.log.error({ err, module: 'google-oauth' }, 'Error en callback de Google OAuth');
       return reply.redirect(`${config.appUrl}/login?error=oauth_failed`);
     }
   });
@@ -271,9 +294,10 @@ async function start(): Promise<void> {
   const app = await buildApp();
   try {
     await app.listen({ port: config.port, host: '0.0.0.0' });
+    app.log.info({ port: config.port }, 'Servidor escuchando');
     registerJobs();
   } catch (err) {
-    app.log.error(err);
+    app.log.error({ err }, 'Fallo al iniciar el servidor');
     await closeAll();
     process.exit(1);
   }

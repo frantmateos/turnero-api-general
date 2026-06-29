@@ -108,7 +108,17 @@ JWT_SECRET=very_long_secret_here
 NODE_ENV=development
 PORT=3001
 CORS_ORIGIN=http://localhost:3000
+LOG_LEVEL=info   # optional. fatal|error|warn|info|debug|trace|silent (default info; 'silent' in test)
 ```
+
+## Logging
+Structured JSON logs via the shared Pino instance in `src/lib/logger.ts` (used by
+Fastify and by non-request code via `moduleLogger(name)`). Request logs carry
+`reqId` (+ `tenantId`/`userId` once auth/tenant resolve). Secrets are redacted
+(`REDACT_PATHS`). Levels: `error` = unexpected failures; `warn` = handled-but-notable
+(4xx, MP card rejections, best-effort failures); `info` = key state changes/mutations;
+`debug` = granular steps (off in prod by default). Never put tokens/passwords/card
+tokens/payer emails in messages — pass structured fields and rely on redaction.
 
 ## Commands
 ```bash

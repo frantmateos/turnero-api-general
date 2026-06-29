@@ -68,7 +68,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       schema: { body: LoginBody, response: { 200: LoginResponse, 401: ErrorResponse } },
     },
     async (req, reply) => {
-      const user = await login(req.body.email, req.body.password);
+      const user = await login(req.body.email, req.body.password, req.log);
       const accessToken = await signAccess(reply, user);
       const refreshToken = issueRefresh(user.id);
       return { data: { accessToken, refreshToken, token: accessToken, user: toPublic(user) } };
@@ -82,7 +82,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       schema: { body: RegisterTenantBody, response: { 200: RegisterResponse, 409: ErrorResponse } },
     },
     async (req, reply) => {
-      const { user, tenantId } = await registerTenant(req.body);
+      const { user, tenantId } = await registerTenant(req.body, req.log);
       const accessToken = await signAccess(reply, user);
       const refreshToken = issueRefresh(user.id);
       return { data: { accessToken, refreshToken, token: accessToken, user: toPublic(user), tenantId } };
@@ -96,7 +96,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       schema: { body: ForgotPasswordBody, response: { 200: ForgotPasswordResponse } },
     },
     async (req) => {
-      await forgotPassword(req.body.email);
+      await forgotPassword(req.body.email, req.log);
       return {
         data: { message: 'Si ese email existe en nuestro sistema, te llegará un link en los próximos minutos.' },
       };
@@ -113,7 +113,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => {
-      await resetPassword(req.body.token, req.body.newPassword);
+      await resetPassword(req.body.token, req.body.newPassword, req.log);
       return { data: { ok: true } };
     },
   );

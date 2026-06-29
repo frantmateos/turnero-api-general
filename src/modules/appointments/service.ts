@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
@@ -179,6 +180,7 @@ export async function recordPayment(
   db: TenantDb,
   id: string,
   body: Static<typeof RecordPaymentBody>,
+  log: FastifyBaseLogger,
 ) {
   const [, existing] = await Promise.all([ensureCashRegisterOpenToday(db, body.localDate!), repo.findRaw(db, id)]);
   if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
@@ -207,6 +209,7 @@ export async function recordPayment(
     method: body.method,
     notes: body.notes ?? null,
   });
+  log.info({ appointmentId: id, amount, method: body.method }, 'Pago de turno registrado');
 
   return getByIdFull(db, id);
 }

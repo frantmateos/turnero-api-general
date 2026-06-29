@@ -37,7 +37,22 @@ const corsOrigin =
     : process.env.CORS_ORIGIN ?? 'http://localhost:3000';
 
 if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(corsOrigin)) {
+  // Excepción: bootstrap previo a la creación del logger (lib/logger importa
+  // config → no se puede importar el logger acá sin un ciclo). Queda console.warn.
   console.warn(`[config] CORS_ORIGIN apunta a localhost en producción: ${corsOrigin}`);
+}
+
+// El back_url de MercadoPago exige HTTPS en producción. Por eso en prod exigimos
+// APP_URL explícito y rechazamos esquemas no-HTTPS; en dev/test cae a localhost.
+function validatedAppUrl(): string {
+  if (nodeEnv !== 'production') {
+    return process.env.APP_URL ?? 'http://localhost:3000';
+  }
+  const url = required('APP_URL');
+  if (!url.startsWith('https://')) {
+    throw new Error('APP_URL debe usar HTTPS en producción (lo exige el back_url de MercadoPago)');
+  }
+  return url;
 }
 
 // MercadoPago — opcional en dev/test, requerido en producción para billing.
@@ -49,9 +64,12 @@ export const config = {
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: validatedJwtSecret(),
   nodeEnv,
+  // Nivel de log. En test silenciamos; en prod default 'info'; configurable por
+  // LOG_LEVEL (fatal|error|warn|info|debug|trace|silent).
+  logLevel: nodeEnv === 'test' ? 'silent' : process.env.LOG_LEVEL ?? 'info',
   port: Number(process.env.PORT ?? 3001),
   corsOrigin,
-  appUrl: process.env.APP_URL ?? 'http://localhost:3000',
+  appUrl: validatedAppUrl(),
   // Email (Resend) — opcional en dev, requerido en prod
   resendApiKey: optional('RESEND_API_KEY'),
   emailFrom: process.env.EMAIL_FROM ?? 'noreply@kangu.com',

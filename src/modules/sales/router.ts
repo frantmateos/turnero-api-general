@@ -42,7 +42,7 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
         response: { 200: SaleResponse, 400: ErrorResponse, 404: ErrorResponse, 409: ErrorResponse },
       },
     },
-    async (req) => ({ data: await service.create(requireTenantDb(req), { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }) }),
+    async (req) => ({ data: await service.create(requireTenantDb(req), { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }, req.log) }),
   );
 
   r.patch(
@@ -61,7 +61,7 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.recordPayment(requireTenantDb(req), req.params.id, { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }),
+      data: await service.recordPayment(requireTenantDb(req), req.params.id, { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }, req.log),
     }),
   );
 }
