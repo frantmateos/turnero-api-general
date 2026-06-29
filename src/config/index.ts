@@ -40,6 +40,19 @@ if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(corsOrigin)) {
   console.warn(`[config] CORS_ORIGIN apunta a localhost en producción: ${corsOrigin}`);
 }
 
+// El back_url de MercadoPago exige HTTPS en producción. Por eso en prod exigimos
+// APP_URL explícito y rechazamos esquemas no-HTTPS; en dev/test cae a localhost.
+function validatedAppUrl(): string {
+  if (nodeEnv !== 'production') {
+    return process.env.APP_URL ?? 'http://localhost:3000';
+  }
+  const url = required('APP_URL');
+  if (!url.startsWith('https://')) {
+    throw new Error('APP_URL debe usar HTTPS en producción (lo exige el back_url de MercadoPago)');
+  }
+  return url;
+}
+
 // MercadoPago — opcional en dev/test, requerido en producción para billing.
 function mpVar(name: string): string | undefined {
   return nodeEnv === 'production' ? required(name) : optional(name);
@@ -51,7 +64,7 @@ export const config = {
   nodeEnv,
   port: Number(process.env.PORT ?? 3001),
   corsOrigin,
-  appUrl: process.env.APP_URL ?? 'http://localhost:3000',
+  appUrl: validatedAppUrl(),
   // Email (Resend) — opcional en dev, requerido en prod
   resendApiKey: optional('RESEND_API_KEY'),
   emailFrom: process.env.EMAIL_FROM ?? 'noreply@kangu.com',

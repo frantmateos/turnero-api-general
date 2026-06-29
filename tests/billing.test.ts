@@ -8,8 +8,11 @@ import { createTenantSchema } from '../src/lib/tenant-provisioning.js';
 import { invalidateTenantCache } from '../src/lib/tenant.js';
 import { buildApp } from '../src/server.js';
 
-// Estado controlable que devuelve el mock de getSubscription (para el webhook).
-const mp = vi.hoisted(() => ({ subStatus: 'authorized' as string }));
+// Estado controlable que devuelven los mocks del cliente de MP (para el webhook).
+const mp = vi.hoisted(() => ({
+  subStatus: 'authorized' as string,
+  paymentStatus: 'approved' as string,
+}));
 
 vi.mock('../src/modules/billing/mp.client.js', () => ({
   createSubscription: vi.fn(async () => ({
@@ -18,6 +21,12 @@ vi.mock('../src/modules/billing/mp.client.js', () => ({
   })),
   cancelSubscription: vi.fn(async (id: string) => ({ id, status: 'cancelled' })),
   getSubscription: vi.fn(async (id: string) => ({ id, status: mp.subStatus })),
+  // El authorized_payment enlaza con la suscripción vía preapproval_id.
+  getAuthorizedPayment: vi.fn(async (id: string) => ({
+    id,
+    preapproval_id: 'mp-sub-123',
+    payment: { status: mp.paymentStatus },
+  })),
 }));
 
 const SLUG = 'billingtest';
@@ -203,5 +212,39 @@ describe('MercadoPago webhook', () => {
     mp.subStatus = 'authorized';
     const res = await webhook({ type: 'subscription_preapproval', data: { id: 'unknown-sub' } }, 'unknown-sub');
     expect(res.statusCode).toBe(200);
+  });
+
+  it('activates the tenant on an approved recurring payment', async () => {
+    await setTenant({
+      plan: 'past_due',
+      subscriptionStatus: 'past_due',
+      mpSubscriptionId: MP_SUB_ID,
+      active: false,
+    });
+    mp.paymentStatus = 'approved';
+
+    const res = await webhook({ type: 'subscription_authorized_payment', data: { id: 'ap-ok' } }, 'ap-ok');
+    expect(res.statusCode).toBe(200);
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.subscriptionStatus).toBe('active');
+    expect(t!.active).toBe(true);
+  });
+
+  it('marks the tenant past_due on a rejected recurring payment', async () => {
+    await setTenant({
+      plan: 'active',
+      subscriptionStatus: 'active',
+      mpSubscriptionId: MP_SUB_ID,
+      active: true,
+    });
+    mp.paymentStatus = 'rejected';
+
+    const res = await webhook({ type: 'subscription_authorized_payment', data: { id: 'ap-fail' } }, 'ap-fail');
+    expect(res.statusCode).toBe(200);
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.subscriptionStatus).toBe('past_due');
+    expect(t!.active).toBe(false);
   });
 });
