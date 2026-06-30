@@ -39,94 +39,43 @@ export interface MpAuthorizedPayment {
   [key: string]: unknown;
 }
 
-// Datos no sensibles de un card token (los que PCI permite leer/guardar para
-// mostrarle al cliente qué tarjeta usó). El token NO se persiste.
-export interface MpCardToken {
-  last_four_digits?: string;
-  expiration_month?: number;
-  expiration_year?: number;
-  bin_attributes?: { brand?: { code?: string } };
+// Pago individual (GET /v1/payments/:id). En el flujo redirect la tarjeta la
+// ingresa el pagador en MP, así que recuperamos sus datos no sensibles desde el
+// pago confirmado (no desde un card token, que nunca vemos). `payment_method_id`
+// es el código de marca (visa/master/amex…).
+export interface MpPayment {
+  id: number;
+  status?: string;
+  payment_method_id?: string;
+  card?: { last_four_digits?: string; expiration_month?: number; expiration_year?: number };
   [key: string]: unknown;
 }
 
-// Traduce un error de tarjeta de MercadoPago (status_detail, mensaje o `cause`)
-// a un código interno + un texto claro en español para mostrarle al pagador.
-// Devuelve `null` cuando el body no parece un rechazo de tarjeta.
-function mapMpCardError(body: string): { code: string; message: string } | null {
-  let signal = body;
+// Extrae el mensaje de error de MercadoPago para diagnóstico. En el flujo
+// redirect el backend no maneja tarjetas, así que un error de MP es siempre de
+// configuración/datos (no un rechazo accionable por el usuario): lo logueamos.
+// Solo extraemos `message`/`cause` (no el body crudo) para no loguear datos
+// sensibles. Devuelve undefined si el body no es JSON o no trae mensaje.
+function extractMpMessage(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as {
       message?: string;
-      status_detail?: string;
       cause?: Array<{ code?: string | number; description?: string }>;
     };
-    signal = [
-      parsed.status_detail,
-      parsed.message,
-      parsed.cause?.[0]?.description,
-      parsed.cause?.[0]?.code,
-    ]
-      .filter((v) => v != null)
-      .join(' ');
+    const cause = parsed.cause?.[0];
+    return (
+      [parsed.message, cause?.description, cause?.code != null ? `code=${cause.code}` : undefined]
+        .filter((v) => v != null)
+        .join(' ') || undefined
+    );
   } catch {
-    // El body no es JSON: usamos el texto crudo para el matching.
+    return undefined;
   }
-
-  const s = signal.toLowerCase();
-  const rules: Array<{ match: RegExp; code: string; message: string }> = [
-    {
-      match: /insufficient|fund/,
-      code: 'MP_INSUFFICIENT_FUNDS',
-      message: 'La tarjeta no tiene fondos suficientes. Probá con otra tarjeta.',
-    },
-    {
-      match: /security_code|cvv/,
-      code: 'MP_INVALID_SECURITY_CODE',
-      message: 'El código de seguridad es inválido. Revisalo e intentá de nuevo.',
-    },
-    {
-      match: /expired|expiration/,
-      code: 'MP_CARD_EXPIRED',
-      message: 'La tarjeta está vencida. Probá con otra tarjeta.',
-    },
-    {
-      match: /call|authorize/,
-      code: 'MP_CALL_FOR_AUTHORIZE',
-      message: 'El banco necesita autorizar el pago. Comunicate con tu banco o usá otra tarjeta.',
-    },
-    {
-      match: /disabled|inactive/,
-      code: 'MP_CARD_DISABLED',
-      message: 'La tarjeta está inhabilitada. Comunicate con tu banco o usá otra tarjeta.',
-    },
-    {
-      match: /high_risk|fraud|blacklist/,
-      code: 'MP_CARD_HIGH_RISK',
-      message: 'El pago fue rechazado por seguridad. Probá con otra tarjeta o medio de pago.',
-    },
-    {
-      match: /cc_val|validation|bad_filled|invalid|rejected/,
-      code: 'MP_INVALID_CARD_DATA',
-      message:
-        'Los datos de la tarjeta son incorrectos. Revisá número, vencimiento y código de seguridad.',
-    },
-  ];
-
-  const rule = rules.find((r) => r.match.test(s));
-  if (rule) {
-    return { code: rule.code, message: rule.message };
-  }
-  // 4xx sin señal reconocible pero proveniente de un cobro: rechazo genérico.
-  return {
-    code: 'MP_CARD_REJECTED',
-    message: 'No pudimos procesar la tarjeta. Revisá los datos o probá con otra.',
-  };
 }
 
 // Wrapper de fetch hacia la API de MP. Resuelve el token desde el entorno,
 // agrega headers de auth y normaliza los errores a un AppError interno,
-// logueando el detalle de MP para diagnóstico. Distingue los rechazos de
-// tarjeta (4xx en cobros) de las fallas de comunicación (5xx o red).
+// logueando el mensaje de MP para diagnóstico.
 async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = config.mpAccessToken;
   if (!token) {
@@ -152,23 +101,13 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    // No logueamos el body crudo ni el path con ids (puede traer datos de tarjeta
-    // / card token). Solo status + path saneado.
-    const meta = { status: res.status, method, op: sanitizePath(path) };
+    // Logueamos status + path saneado + el mensaje de MP (no el body crudo ni el
+    // path con ids) para poder diagnosticar errores de configuración/datos.
+    const meta = { status: res.status, method, op: sanitizePath(path), mpMessage: extractMpMessage(body) };
     if (res.status >= 500) {
       log.error(meta, 'Respuesta 5xx de MercadoPago');
     } else {
       log.warn(meta, 'Respuesta no-ok de MercadoPago');
-    }
-
-    // Un 4xx en una operación de cobro (POST/PUT preapproval) es un rechazo de
-    // tarjeta: lo devolvemos como 400 con un mensaje accionable para el pagador.
-    // Los GET (lookups del webhook) y los 5xx siguen siendo fallas de MP.
-    if (res.status >= 400 && res.status < 500 && (method === 'POST' || method === 'PUT')) {
-      const cardError = mapMpCardError(body);
-      if (cardError) {
-        throw new AppError(400, cardError.code, cardError.message);
-      }
     }
     throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
   }
@@ -225,51 +164,11 @@ export async function getAuthorizedPayment(
   });
 }
 
-// Lee los datos no sensibles de un card token (marca, últimos 4, vencimiento).
-// El token sigue siendo de un solo uso: leerlo no lo consume, pero debe hacerse
-// antes de usarlo en la suscripción.
-export async function getCardToken(cardTokenId: string): Promise<MpCardToken> {
-  return mpFetch<MpCardToken>(`/v1/card_tokens/${cardTokenId}`, { method: 'GET' });
-}
-
-// Crea una suscripción (preapproval) con tarjeta ya autorizada: no requiere
-// redirección del usuario. MP cobra en ~1 hora para validar la tarjeta.
-export async function createSubscriptionAuthorized(
-  tenantId: string,
-  payerEmail: string,
-  cardTokenId: string,
-): Promise<{ subscriptionId: string }> {
-  const sub = await mpFetch<MpPreapproval>('/preapproval', {
-    method: 'POST',
-    headers: { 'X-Idempotency-Key': randomUUID() },
-    body: JSON.stringify({
-      reason: 'Kangu - Plan mensual',
-      auto_recurring: {
-        frequency: 1,
-        frequency_type: 'months',
-        transaction_amount: PLAN_AMOUNT_ARS,
-        currency_id: 'ARS',
-      },
-      back_url: `${config.appUrl}/${tenantId}/settings/billing`,
-      payer_email: payerEmail,
-      card_token_id: cardTokenId,
-      external_reference: tenantId,
-      status: 'authorized',
-    }),
-  });
-
-  return { subscriptionId: sub.id };
-}
-
-// Actualiza la tarjeta de una suscripción existente y la reactiva (para past_due / paused).
-export async function updateSubscriptionCard(
-  mpSubscriptionId: string,
-  cardTokenId: string,
-): Promise<MpPreapproval> {
-  return mpFetch<MpPreapproval>(`/preapproval/${mpSubscriptionId}`, {
-    method: 'PUT',
-    body: JSON.stringify({ card_token_id: cardTokenId, status: 'authorized' }),
-  });
+// Lee un pago confirmado para recuperar los datos no sensibles de la tarjeta
+// (marca, últimos 4, vencimiento). En el flujo redirect es la única fuente: el
+// backend nunca ve la tarjeta, así que esto se consulta tras el primer cobro.
+export async function getPayment(paymentId: string | number): Promise<MpPayment> {
+  return mpFetch<MpPayment>(`/v1/payments/${paymentId}`, { method: 'GET' });
 }
 
 // Cancela una suscripción activa en MP.

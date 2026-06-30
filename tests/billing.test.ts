@@ -7,6 +7,7 @@ import { hashPassword } from '../src/lib/auth.js';
 import { createTenantSchema } from '../src/lib/tenant-provisioning.js';
 import { invalidateTenantCache } from '../src/lib/tenant.js';
 import { buildApp } from '../src/server.js';
+import { cancelSubscription } from '../src/modules/billing/mp.client.js';
 
 // Estado controlable que devuelven los mocks del cliente de MP (para el webhook).
 const mp = vi.hoisted(() => ({
@@ -21,11 +22,19 @@ vi.mock('../src/modules/billing/mp.client.js', () => ({
   })),
   cancelSubscription: vi.fn(async (id: string) => ({ id, status: 'cancelled' })),
   getSubscription: vi.fn(async (id: string) => ({ id, status: mp.subStatus })),
-  // El authorized_payment enlaza con la suscripción vía preapproval_id.
+  // El authorized_payment enlaza con la suscripción vía preapproval_id e incluye
+  // el id del pago, que el webhook usa para recuperar la tarjeta vía getPayment.
   getAuthorizedPayment: vi.fn(async (id: string) => ({
     id,
     preapproval_id: 'mp-sub-123',
-    payment: { status: mp.paymentStatus },
+    payment: { id: 987654, status: mp.paymentStatus },
+  })),
+  // En el flujo redirect la tarjeta se recupera del pago confirmado.
+  getPayment: vi.fn(async (id: number) => ({
+    id,
+    status: 'approved',
+    payment_method_id: 'visa',
+    card: { last_four_digits: '1234', expiration_month: 11, expiration_year: 2030 },
   })),
 }));
 
@@ -137,6 +146,47 @@ describe('Billing subscribe', () => {
   });
 });
 
+describe('Billing reactivation (redirect)', () => {
+  it('reactivates a past_due tenant: new preapproval + cancels the old one', async () => {
+    vi.mocked(cancelSubscription).mockClear();
+    await setTenant({
+      plan: 'past_due',
+      subscriptionStatus: 'past_due',
+      mpSubscriptionId: 'mp-sub-OLD',
+      active: true,
+    });
+
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.checkoutUrl).toContain('mp.test/checkout');
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    // Apunta a la NUEVA suscripción y queda pending hasta el webhook.
+    expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
+    expect(t!.subscriptionStatus).toBe('pending');
+    // La preapproval anterior se cancela para evitar doble cobro.
+    expect(vi.mocked(cancelSubscription)).toHaveBeenCalledWith('mp-sub-OLD');
+  });
+
+  it('reactivates a paused tenant the same way', async () => {
+    vi.mocked(cancelSubscription).mockClear();
+    await setTenant({
+      plan: 'paused',
+      subscriptionStatus: 'paused',
+      mpSubscriptionId: 'mp-sub-OLD2',
+      active: false,
+    });
+
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    expect(res.statusCode).toBe(200);
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
+    expect(t!.subscriptionStatus).toBe('pending');
+    expect(vi.mocked(cancelSubscription)).toHaveBeenCalledWith('mp-sub-OLD2');
+  });
+});
+
 describe('Billing cancel', () => {
   it('forbids cancel for non-owner roles', async () => {
     await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
@@ -229,14 +279,22 @@ describe('MercadoPago webhook', () => {
     const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
     expect(t!.subscriptionStatus).toBe('active');
     expect(t!.active).toBe(true);
+
+    // La tarjeta del pago aprobado se persiste (recuperada vía getPayment).
+    const status = await reqAs(ownerToken, 'GET', billingUrl('/status'));
+    const pm = status.json().data.paymentMethod;
+    expect(pm).not.toBeNull();
+    expect(pm.brand).toBe('visa');
+    expect(pm.lastFour).toBe('1234');
   });
 
-  it('marks the tenant past_due on a rejected recurring payment', async () => {
+  it('marks the tenant past_due on a rejected recurring payment but keeps access during grace', async () => {
     await setTenant({
       plan: 'active',
       subscriptionStatus: 'active',
       mpSubscriptionId: MP_SUB_ID,
       active: true,
+      pastDueAt: null,
     });
     mp.paymentStatus = 'rejected';
 
@@ -245,6 +303,9 @@ describe('MercadoPago webhook', () => {
 
     const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
     expect(t!.subscriptionStatus).toBe('past_due');
-    expect(t!.active).toBe(false);
+    // Un rechazo inicia el período de gracia (7 días): el acceso NO se corta
+    // todavía (active sigue true) y se marca pastDueAt. El job diario corta luego.
+    expect(t!.active).toBe(true);
+    expect(t!.pastDueAt).not.toBeNull();
   });
 });

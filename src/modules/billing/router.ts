@@ -6,10 +6,6 @@ import {
   BillingStatusResponse,
   CancelResponse,
   SubscribeResponse,
-  SubscribeAuthorizedBody,
-  SubscribeAuthorizedResponse,
-  UpdatePaymentMethodBody,
-  UpdatePaymentMethodResponse,
 } from './schema.js';
 import * as service from './service.js';
 
@@ -23,39 +19,6 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       schema: { response: { 200: SubscribeResponse, 404: ErrorResponse, 409: ErrorResponse } },
     },
     async (req) => ({ data: await service.subscribe(req.tenant!, req.log) }),
-  );
-
-  r.post(
-    '/billing/subscribe/authorized',
-    {
-      preHandler: billingGuard,
-      schema: {
-        body: SubscribeAuthorizedBody,
-        response: { 200: SubscribeAuthorizedResponse, 404: ErrorResponse, 409: ErrorResponse },
-      },
-    },
-    async (req) => ({
-      data: await service.subscribeAuthorized(
-        req.tenant!,
-        req.body.cardTokenId,
-        req.log,
-        req.body.payerEmail,
-      ),
-    }),
-  );
-
-  r.put(
-    '/billing/payment-method',
-    {
-      preHandler: billingGuard,
-      schema: {
-        body: UpdatePaymentMethodBody,
-        response: { 200: UpdatePaymentMethodResponse, 404: ErrorResponse, 409: ErrorResponse },
-      },
-    },
-    async (req) => ({
-      data: await service.updatePaymentMethod(req.tenant!, req.body.cardTokenId, req.log),
-    }),
   );
 
   r.post(

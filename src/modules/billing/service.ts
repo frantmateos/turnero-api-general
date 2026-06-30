@@ -4,57 +4,41 @@ import { Errors } from '../../lib/errors.js';
 import { findOwnerContact } from '../../jobs/trial-repository.js';
 import {
   createSubscription,
-  createSubscriptionAuthorized,
-  updateSubscriptionCard,
   cancelSubscription,
   getSubscription,
-  getCardToken,
-  type MpCardToken,
 } from './mp.client.js';
 import {
   setCanceled,
   setSubscriptionPending,
-  setPaymentMethodUpdating,
-  upsertPaymentMethod,
   findPaymentMethod,
 } from './repository.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-// Planes desde los que un tenant puede (re)iniciar una suscripción.
+// Planes desde los que un tenant puede iniciar una suscripción nueva.
 const SUBSCRIBABLE_PLANS = new Set(['trial', 'expired', 'canceled']);
+// Planes con una suscripción existente que el tenant reactiva creando una nueva
+// preapproval (no se puede cambiar la tarjeta de una preapproval por redirect).
+const REACTIVATABLE_PLANS = new Set(['past_due', 'paused']);
 
 // Valida que el email tenga formato usable por MP: un `@` y un punto posterior.
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-// Persiste los datos no sensibles de la tarjeta para mostrarle al cliente qué
-// tarjeta quedó cobrando. Best-effort: nunca interrumpe el alta/actualización de
-// la suscripción (mostrar la tarjeta es secundario frente a cobrar).
-async function persistPaymentMethod(
-  tenantId: string,
-  card: MpCardToken | null,
-  log: FastifyBaseLogger,
-): Promise<void> {
-  if (!card) return;
-  try {
-    await upsertPaymentMethod(tenantId, {
-      brand: card.bin_attributes?.brand?.code ?? null,
-      lastFour: card.last_four_digits ?? null,
-      expMonth: card.expiration_month ?? null,
-      expYear: card.expiration_year ?? null,
-    });
-  } catch (err) {
-    log.warn({ err, tenantId }, 'No se pudo guardar la tarjeta del tenant');
-  }
-}
-
+// Inicia o reactiva la suscripción y devuelve el checkout de MP al que redirigir.
+// Cubre tres casos con el mismo endpoint:
+//  - Alta nueva (trial/expired/canceled): crea una preapproval pending.
+//  - Reactivación (past_due/paused): crea una preapproval NUEVA y cancela la
+//    vieja (MP no permite cambiar la tarjeta de una preapproval vía redirect).
+// La tarjeta usada se persiste recién tras el primer cobro (la resuelve el webhook).
 export async function subscribe(
   tenant: Tenant,
   log: FastifyBaseLogger,
 ): Promise<{ checkoutUrl: string }> {
-  if (!SUBSCRIBABLE_PLANS.has(tenant.plan)) {
+  const isNew = SUBSCRIBABLE_PLANS.has(tenant.plan);
+  const isReactivation = REACTIVATABLE_PLANS.has(tenant.plan) && !!tenant.mpSubscriptionId;
+  if (!isNew && !isReactivation) {
     throw Errors.conflict('El consultorio ya tiene una suscripción activa', 'ALREADY_SUBSCRIBED');
   }
 
@@ -87,95 +71,27 @@ export async function subscribe(
     );
   }
 
+  const oldSubId = isReactivation ? tenant.mpSubscriptionId : null;
   const { subscriptionId, initPoint } = await createSubscription(tenant.id, owner.email);
+
+  // Apuntamos el tenant a la NUEVA suscripción ANTES de cancelar la vieja: así,
+  // cuando la cancelación dispare un webhook `cancelled` de la vieja,
+  // findTenantByMpSubscriptionId(oldId) no encuentra tenant y el evento se ignora
+  // (en vez de degradar al tenant a 'canceled' en plena reactivación).
   await setSubscriptionPending(tenant.id, subscriptionId);
-  log.info({ tenantId: tenant.id, subscriptionId }, 'Suscripción iniciada (redirect)');
+
+  if (oldSubId && oldSubId !== subscriptionId) {
+    await cancelSubscription(oldSubId).catch((err) =>
+      log.warn({ err, tenantId: tenant.id }, 'No se pudo cancelar la preapproval anterior'),
+    );
+  }
+
+  log.info(
+    { tenantId: tenant.id, subscriptionId, reactivation: isReactivation },
+    'Suscripción iniciada (redirect)',
+  );
 
   return { checkoutUrl: initPoint };
-}
-
-// Crea una suscripción autorizada usando un card_token_id generado en el
-// frontend. No requiere redirección: el webhook confirma el estado final.
-export async function subscribeAuthorized(
-  tenant: Tenant,
-  cardTokenId: string,
-  log: FastifyBaseLogger,
-  payerEmailInput?: string,
-): Promise<{ ok: boolean }> {
-  if (!SUBSCRIBABLE_PLANS.has(tenant.plan)) {
-    throw Errors.conflict('El consultorio ya tiene una suscripción activa', 'ALREADY_SUBSCRIBED');
-  }
-
-  // Si ya hay una pending en DB, no creamos otra: dejamos que el webhook la resuelva.
-  if (tenant.subscriptionStatus === 'pending' && tenant.mpSubscriptionId) {
-    return { ok: true };
-  }
-
-  const owner = await findOwnerContact(tenant.id);
-  if (!owner) {
-    throw Errors.notFound('El consultorio no tiene un usuario owner', 'OWNER_NOT_FOUND');
-  }
-
-  // El email para los comprobantes lo elige quien paga (campo del formulario).
-  // Si viene vacío, usamos el del owner. A ese email MP envía las notificaciones
-  // de cobro de la suscripción.
-  const payerEmail = (payerEmailInput ?? '').trim() || owner.email;
-  if (!isValidEmail(payerEmail)) {
-    throw Errors.badRequest(
-      'El email para los comprobantes no es válido',
-      'INVALID_PAYER_EMAIL',
-    );
-  }
-
-  // Leemos los datos de la tarjeta antes de crear la suscripción (el token sigue
-  // siendo válido) y los persistimos recién si la creación tuvo éxito.
-  const card = await getCardToken(cardTokenId).catch((err) => {
-    log.warn({ err, tenantId: tenant.id }, 'No se pudo leer el card token');
-    return null;
-  });
-
-  const { subscriptionId } = await createSubscriptionAuthorized(
-    tenant.id,
-    payerEmail,
-    cardTokenId,
-  );
-  await setSubscriptionPending(tenant.id, subscriptionId);
-  await persistPaymentMethod(tenant.id, card, log);
-  log.info({ tenantId: tenant.id, subscriptionId }, 'Suscripción autorizada creada');
-
-  return { ok: true };
-}
-
-// Actualiza la tarjeta de pago en una suscripción existente que está en past_due
-// o paused. No crea una nueva preapproval: actualiza la existente con el nuevo
-// card_token y la reactiva. El webhook confirma el estado final.
-export async function updatePaymentMethod(
-  tenant: Tenant,
-  cardTokenId: string,
-  log: FastifyBaseLogger,
-): Promise<{ ok: boolean }> {
-  const needsUpdate = tenant.subscriptionStatus === 'past_due' || tenant.plan === 'paused';
-  if (!needsUpdate) {
-    throw Errors.conflict(
-      'Solo se puede actualizar la tarjeta en suscripciones con mora o pausadas',
-      'INVALID_STATE_FOR_UPDATE',
-    );
-  }
-  if (!tenant.mpSubscriptionId) {
-    throw Errors.conflict('No hay una suscripción activa para actualizar', 'NO_SUBSCRIPTION');
-  }
-
-  const card = await getCardToken(cardTokenId).catch((err) => {
-    log.warn({ err, tenantId: tenant.id }, 'No se pudo leer el card token');
-    return null;
-  });
-
-  await updateSubscriptionCard(tenant.mpSubscriptionId, cardTokenId);
-  await setPaymentMethodUpdating(tenant.id);
-  await persistPaymentMethod(tenant.id, card, log);
-  log.info({ tenantId: tenant.id }, 'Método de pago actualizado');
-
-  return { ok: true };
 }
 
 export async function cancel(

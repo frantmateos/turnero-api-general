@@ -13,10 +13,11 @@ import { eq } from 'drizzle-orm';
 import {
   getSubscription,
   getAuthorizedPayment,
+  getPayment,
   type MpAuthorizedPayment,
   type MpPreapprovalStatus,
 } from './mp.client.js';
-import { findTenantByMpSubscriptionId } from './repository.js';
+import { findTenantByMpSubscriptionId, upsertPaymentMethod } from './repository.js';
 
 interface WebhookBody {
   type?: string;
@@ -30,7 +31,9 @@ type TenantPatch = { plan?: string; subscriptionStatus: string; active?: boolean
 function patchForStatus(status: MpPreapprovalStatus): TenantPatch | null {
   switch (status) {
     case 'authorized':
-      return { plan: 'active', subscriptionStatus: 'active', active: true };
+      // Una suscripción autorizada ya no está en mora: limpiamos pastDueAt para
+      // que no quede un período de gracia fantasma tras una reactivación.
+      return { plan: 'active', subscriptionStatus: 'active', active: true, pastDueAt: null };
     case 'pending':
       return { subscriptionStatus: 'pending' }; // plan y active sin cambio
     case 'paused':
@@ -169,7 +172,36 @@ async function resolveRecurringPaymentPatch(
   }
   const patch = patchForRecurringPayment(ap, tenant);
   if (!patch) return null; // estado de pago no terminal: sin cambios
+
+  // En el flujo redirect nunca vemos la tarjeta: la recuperamos del pago
+  // confirmado para mostrarle al cliente con qué tarjeta se cobra. Best-effort:
+  // jamás bloquea ni rompe la actualización de estado.
+  if (ap.payment?.status === 'approved' && ap.payment.id != null) {
+    await persistCardFromPayment(tenant.id, ap.payment.id, log);
+  }
+
   return { tenantId: tenant.id, patch };
+}
+
+// Persiste los datos no sensibles de la tarjeta (marca, últimos 4, vencimiento)
+// a partir de un pago aprobado. Best-effort: cualquier error se loguea y se
+// ignora para no afectar el patch de estado del tenant.
+async function persistCardFromPayment(
+  tenantId: string,
+  paymentId: number,
+  log: FastifyBaseLogger,
+): Promise<void> {
+  try {
+    const payment = await getPayment(paymentId);
+    await upsertPaymentMethod(tenantId, {
+      brand: payment.payment_method_id ?? null,
+      lastFour: payment.card?.last_four_digits ?? null,
+      expMonth: payment.card?.expiration_month ?? null,
+      expYear: payment.card?.expiration_year ?? null,
+    });
+  } catch (err) {
+    log.warn({ err, tenantId }, 'No se pudo guardar la tarjeta del pago');
+  }
 }
 
 async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
