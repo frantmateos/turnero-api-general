@@ -7,21 +7,6 @@ export const SubscribeResponse = DataResponse(
 
 export const CancelResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
 
-export const SubscribeAuthorizedBody = Type.Object({
-  cardTokenId: Type.String({ minLength: 1 }),
-  // Email para los comprobantes de pago (campo del formulario). Opcional: si no
-  // viene (o viene vacío), el backend usa el email del owner del tenant.
-  payerEmail: Type.Optional(Type.String()),
-});
-
-export const SubscribeAuthorizedResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
-
-export const UpdatePaymentMethodBody = Type.Object({
-  cardTokenId: Type.String({ minLength: 1 }),
-});
-
-export const UpdatePaymentMethodResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
-
 export const BillingStatusResponse = DataResponse(
   Type.Object({
     plan: Type.String(),

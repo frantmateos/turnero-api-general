@@ -38,17 +38,6 @@ export async function setCanceled(tenantId: string): Promise<void> {
   invalidateTenantCache(tenantId);
 }
 
-// Cuando el tenant actualiza su tarjeta para resolver un past_due/paused:
-// limpia el estado de mora y pone subscriptionStatus en pending hasta que el
-// webhook confirme que la nueva tarjeta fue validada por MP.
-export async function setPaymentMethodUpdating(tenantId: string): Promise<void> {
-  await db
-    .update(tenants)
-    .set({ subscriptionStatus: 'pending', active: true, pastDueAt: null })
-    .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
 // Busca el tenant asociado a una suscripción de MP (usado por el webhook).
 export async function findTenantByMpSubscriptionId(
   mpSubscriptionId: string,
