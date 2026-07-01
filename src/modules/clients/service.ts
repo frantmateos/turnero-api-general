@@ -24,9 +24,16 @@ export async function update(
   return row;
 }
 
+export async function remove(db: TenantDb, id: string): Promise<void> {
+  const row = await repo.softDelete(db, id);
+  if (!row) throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
+}
+
 export async function profile(db: TenantDb, id: string) {
   const client = await repo.findById(db, id);
-  if (!client) throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
+  if (!client || client.deletedAt) {
+    throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
+  }
 
   const [pkgs, appointments, sales] = await Promise.all([
     packagesService.listByClient(db, id),

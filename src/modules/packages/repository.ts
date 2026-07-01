@@ -315,7 +315,7 @@ export async function clientExists(db: TenantDb, clientId: string): Promise<bool
   const [row] = await db
     .select({ id: clients.id })
     .from(clients)
-    .where(eq(clients.id, clientId))
+    .where(and(eq(clients.id, clientId), isNull(clients.deletedAt)))
     .limit(1);
   return Boolean(row);
 }
