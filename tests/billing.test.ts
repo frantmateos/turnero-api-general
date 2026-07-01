@@ -7,19 +7,29 @@ import { hashPassword } from '../src/lib/auth.js';
 import { createTenantSchema } from '../src/lib/tenant-provisioning.js';
 import { invalidateTenantCache } from '../src/lib/tenant.js';
 import { buildApp } from '../src/server.js';
-import { cancelSubscription } from '../src/modules/billing/mp.client.js';
+import { AppError } from '../src/lib/errors.js';
+import {
+  cancelSubscription,
+  createSubscription,
+  updateSubscriptionCard,
+} from '../src/modules/billing/mp.client.js';
 
-// Estado controlable que devuelven los mocks del cliente de MP (para el webhook).
+// Estado controlable que devuelven los mocks del cliente de MP.
 const mp = vi.hoisted(() => ({
-  subStatus: 'authorized' as string,
+  createStatus: 'authorized' as string, // estado que MP devuelve al crear la preapproval
+  updateStatus: 'authorized' as string, // estado tras actualizar la tarjeta (PUT)
+  subStatus: 'authorized' as string, // estado consultado por el webhook
   paymentStatus: 'approved' as string,
 }));
 
 vi.mock('../src/modules/billing/mp.client.js', () => ({
+  // Alta nueva: crea una preapproval autorizada a partir del card token.
   createSubscription: vi.fn(async () => ({
     subscriptionId: 'mp-sub-123',
-    initPoint: 'https://mp.test/checkout/mp-sub-123',
+    status: mp.createStatus,
   })),
+  // Reactivación: actualiza la tarjeta de la preapproval existente (PUT).
+  updateSubscriptionCard: vi.fn(async (id: string) => ({ id, status: mp.updateStatus })),
   cancelSubscription: vi.fn(async (id: string) => ({ id, status: 'cancelled' })),
   getSubscription: vi.fn(async (id: string) => ({ id, status: mp.subStatus })),
   // El authorized_payment enlaza con la suscripción vía preapproval_id e incluye
@@ -29,7 +39,7 @@ vi.mock('../src/modules/billing/mp.client.js', () => ({
     preapproval_id: 'mp-sub-123',
     payment: { id: 987654, status: mp.paymentStatus },
   })),
-  // En el flujo redirect la tarjeta se recupera del pago confirmado.
+  // La tarjeta se recupera del pago recurrente confirmado (nunca la vemos cruda).
   getPayment: vi.fn(async (id: number) => ({
     id,
     status: 'approved',
@@ -37,6 +47,9 @@ vi.mock('../src/modules/billing/mp.client.js', () => ({
     card: { last_four_digits: '1234', expiration_month: 11, expiration_year: 2030 },
   })),
 }));
+
+// Body válido para POST /subscribe: el frontend envía solo el card token.
+const CARD_BODY = { cardToken: 'tok-test' };
 
 const SLUG = 'billingtest';
 const OWNER_EMAIL = 'owner@billingtest.com';
@@ -121,34 +134,70 @@ describe('Billing status', () => {
 });
 
 describe('Billing subscribe', () => {
-  it('creates a subscription and stores mp_subscription_id as pending', async () => {
+  it('creates a subscription and activates the tenant when MP authorizes the card', async () => {
     await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    mp.createStatus = 'authorized';
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.checkoutUrl).toContain('mp.test/checkout');
+    expect(res.json().data.status).toBe('active');
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
+    expect(t!.subscriptionStatus).toBe('active');
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
+  });
+
+  it('leaves the subscription pending when MP still processes the verification', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    mp.createStatus = 'pending';
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.status).toBe('pending');
 
     const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
     expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
     expect(t!.subscriptionStatus).toBe('pending');
+    // El plan no cambia hasta que el webhook confirme la autorización.
+    expect(t!.plan).toBe('trial');
+    mp.createStatus = 'authorized';
+  });
+
+  it('returns 400 when the card token is missing', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 402 CARD_REJECTED when MercadoPago rejects the card', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    vi.mocked(createSubscription).mockRejectedValueOnce(
+      new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago'),
+    );
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
+    expect(res.statusCode).toBe(402);
+    expect(res.json().code).toBe('CARD_REJECTED');
   });
 
   it('allows subscribing from an expired (inactive) tenant via billingGuard', async () => {
     await setTenant({ plan: 'expired', subscriptionStatus: null, mpSubscriptionId: null, active: false });
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
     expect(res.statusCode).toBe(200);
   });
 
   it('rejects subscribing when the tenant already has an active plan', async () => {
     await setTenant({ plan: 'active', subscriptionStatus: 'active', active: true });
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe('ALREADY_SUBSCRIBED');
   });
 });
 
-describe('Billing reactivation (redirect)', () => {
-  it('reactivates a past_due tenant: new preapproval + cancels the old one', async () => {
+describe('Billing reactivation (card token / PUT)', () => {
+  it('reactivates a past_due tenant by updating the card, without a new preapproval', async () => {
     vi.mocked(cancelSubscription).mockClear();
+    vi.mocked(updateSubscriptionCard).mockClear();
+    mp.updateStatus = 'authorized';
     await setTenant({
       plan: 'past_due',
       subscriptionStatus: 'past_due',
@@ -156,20 +205,24 @@ describe('Billing reactivation (redirect)', () => {
       active: true,
     });
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.checkoutUrl).toContain('mp.test/checkout');
+    expect(res.json().data.status).toBe('active');
 
     const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
-    // Apunta a la NUEVA suscripción y queda pending hasta el webhook.
-    expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
-    expect(t!.subscriptionStatus).toBe('pending');
-    // La preapproval anterior se cancela para evitar doble cobro.
-    expect(vi.mocked(cancelSubscription)).toHaveBeenCalledWith('mp-sub-OLD');
+    // Sigue apuntando a la MISMA suscripción: se actualizó la tarjeta, no se creó otra.
+    expect(t!.mpSubscriptionId).toBe('mp-sub-OLD');
+    expect(t!.subscriptionStatus).toBe('active');
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
+    // No se cancela ni se crea una preapproval nueva.
+    expect(vi.mocked(updateSubscriptionCard)).toHaveBeenCalledWith('mp-sub-OLD', 'tok-test');
+    expect(vi.mocked(cancelSubscription)).not.toHaveBeenCalled();
   });
 
   it('reactivates a paused tenant the same way', async () => {
     vi.mocked(cancelSubscription).mockClear();
+    mp.updateStatus = 'authorized';
     await setTenant({
       plan: 'paused',
       subscriptionStatus: 'paused',
@@ -177,13 +230,14 @@ describe('Billing reactivation (redirect)', () => {
       active: false,
     });
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
     expect(res.statusCode).toBe(200);
 
     const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
-    expect(t!.mpSubscriptionId).toBe(MP_SUB_ID);
-    expect(t!.subscriptionStatus).toBe('pending');
-    expect(vi.mocked(cancelSubscription)).toHaveBeenCalledWith('mp-sub-OLD2');
+    expect(t!.mpSubscriptionId).toBe('mp-sub-OLD2');
+    expect(t!.subscriptionStatus).toBe('active');
+    expect(t!.active).toBe(true);
+    expect(vi.mocked(cancelSubscription)).not.toHaveBeenCalled();
   });
 });
 

@@ -39,10 +39,10 @@ export interface MpAuthorizedPayment {
   [key: string]: unknown;
 }
 
-// Pago individual (GET /v1/payments/:id). En el flujo redirect la tarjeta la
-// ingresa el pagador en MP, así que recuperamos sus datos no sensibles desde el
-// pago confirmado (no desde un card token, que nunca vemos). `payment_method_id`
-// es el código de marca (visa/master/amex…).
+// Pago individual (GET /v1/payments/:id). La tarjeta se tokeniza in-page y el
+// backend solo recibe un card token (de un solo uso), nunca la tarjeta cruda:
+// recuperamos los datos no sensibles para mostrar desde el pago confirmado.
+// `payment_method_id` es el código de marca (visa/master/amex…).
 export interface MpPayment {
   id: number;
   status?: string;
@@ -51,11 +51,11 @@ export interface MpPayment {
   [key: string]: unknown;
 }
 
-// Extrae el mensaje de error de MercadoPago para diagnóstico. En el flujo
-// redirect el backend no maneja tarjetas, así que un error de MP es siempre de
-// configuración/datos (no un rechazo accionable por el usuario): lo logueamos.
-// Solo extraemos `message`/`cause` (no el body crudo) para no loguear datos
-// sensibles. Devuelve undefined si el body no es JSON o no trae mensaje.
+// Extrae el mensaje de error de MercadoPago para diagnóstico. Solo extraemos
+// `message`/`cause` (no el body crudo) para no loguear datos sensibles. Un
+// rechazo de tarjeta al crear la suscripción llega acá como error de MP; el
+// mensaje ayuda a diagnosticar (p. ej. cc_rejected_high_risk vs datos inválidos).
+// Devuelve undefined si el body no es JSON o no trae mensaje.
 function extractMpMessage(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as {
@@ -115,12 +115,15 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-// Crea una suscripción (preapproval) en estado pending y devuelve el punto de
-// checkout al que el frontend debe redirigir al usuario.
+// Crea una suscripción (preapproval) autorizada a partir de un card token
+// generado por el frontend (Brick). La tarjeta se tokeniza in-page: el pagador
+// NO necesita iniciar sesión en MercadoPago. Devuelve el id y el estado real
+// devuelto por MP (`authorized` tras el cargo de verificación, o `pending`).
 export async function createSubscription(
   tenantId: string,
   payerEmail: string,
-): Promise<{ subscriptionId: string; initPoint: string }> {
+  cardTokenId: string,
+): Promise<{ subscriptionId: string; status: MpPreapprovalStatus }> {
   const sub = await mpFetch<MpPreapproval>('/preapproval', {
     method: 'POST',
     // Clave de idempotencia única por intento: evita preapprovals duplicadas si
@@ -136,17 +139,27 @@ export async function createSubscription(
       },
       back_url: `${config.appUrl}/${tenantId}/settings/billing`,
       payer_email: payerEmail,
+      card_token_id: cardTokenId,
       external_reference: tenantId,
-      status: 'pending',
+      status: 'authorized',
     }),
   });
 
-  if (!sub.init_point) {
-    log.error({ subscriptionId: sub.id }, 'preapproval creado sin init_point');
-    throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
-  }
+  return { subscriptionId: sub.id, status: sub.status };
+}
 
-  return { subscriptionId: sub.id, initPoint: sub.init_point };
+// Actualiza la tarjeta de una suscripción existente y la deja autorizada. Se usa
+// para reactivar tenants en past_due/paused sin crear una preapproval nueva
+// (ahora es posible porque capturamos el card token in-page). Devuelve el estado
+// real de la suscripción tras la actualización.
+export async function updateSubscriptionCard(
+  mpSubscriptionId: string,
+  cardTokenId: string,
+): Promise<MpPreapproval> {
+  return mpFetch<MpPreapproval>(`/preapproval/${mpSubscriptionId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ card_token_id: cardTokenId, status: 'authorized' }),
+  });
 }
 
 // Consulta el estado actual de una suscripción en MP.
@@ -165,8 +178,8 @@ export async function getAuthorizedPayment(
 }
 
 // Lee un pago confirmado para recuperar los datos no sensibles de la tarjeta
-// (marca, últimos 4, vencimiento). En el flujo redirect es la única fuente: el
-// backend nunca ve la tarjeta, así que esto se consulta tras el primer cobro.
+// (marca, últimos 4, vencimiento). El backend nunca ve la tarjeta cruda, así que
+// esto se consulta tras el primer cobro recurrente para mostrarla al cliente.
 export async function getPayment(paymentId: string | number): Promise<MpPayment> {
   return mpFetch<MpPayment>(`/v1/payments/${paymentId}`, { method: 'GET' });
 }
