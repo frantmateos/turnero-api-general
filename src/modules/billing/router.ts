@@ -28,7 +28,9 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
         },
       },
     },
-    async (req) => ({ data: await service.subscribe(req.tenant!, req.body.cardToken, req.log) }),
+    async (req) => ({
+      data: await service.subscribe(req.tenant!, req.body.cardToken, req.body.payerEmail, req.log),
+    }),
   );
 
   r.post(

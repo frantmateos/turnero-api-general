@@ -1,7 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { Tenant } from '../../db/global/schema.js';
 import { AppError, Errors } from '../../lib/errors.js';
-import { findOwnerContact } from '../../jobs/trial-repository.js';
 import {
   createSubscription,
   updateSubscriptionCard,
@@ -84,6 +83,7 @@ async function persistFromStatus(
 export async function subscribe(
   tenant: Tenant,
   cardToken: string,
+  payerEmail: string,
   log: FastifyBaseLogger,
 ): Promise<{ status: 'active' | 'pending' }> {
   const isNew = SUBSCRIBABLE_PLANS.has(tenant.plan);
@@ -102,22 +102,17 @@ export async function subscribe(
     return { status };
   }
 
-  const owner = await findOwnerContact(tenant.id);
-  if (!owner) {
-    throw Errors.notFound('El consultorio no tiene un usuario owner', 'OWNER_NOT_FOUND');
-  }
-  if (!isValidEmail(owner.email)) {
-    throw Errors.badRequest(
-      'El email del titular no es válido para procesar el pago',
-      'INVALID_OWNER_EMAIL',
-    );
+  // El email lo ingresa el pagador en el Brick; lo revalidamos acá (nunca
+  // confiamos en el cliente) antes de usarlo como payer_email de la preapproval.
+  if (!isValidEmail(payerEmail)) {
+    throw Errors.badRequest('El email ingresado no es válido para procesar el pago', 'INVALID_PAYER_EMAIL');
   }
 
   const { subscriptionId, status: mpStatus } = await withCardErrorHandling(
     tenant.id,
     false,
     log,
-    () => createSubscription(tenant.id, owner.email, cardToken),
+    () => createSubscription(tenant.id, payerEmail, cardToken),
   );
   const status = await persistFromStatus(tenant.id, subscriptionId, mpStatus, log);
   log.info({ tenantId: tenant.id, subscriptionId, status }, 'Suscripción iniciada (card token)');
