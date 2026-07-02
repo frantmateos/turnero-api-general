@@ -29,6 +29,26 @@ export async function setSubscriptionPending(
   invalidateTenantCache(tenantId);
 }
 
+// Activa la suscripción del lado de la app cuando MP devuelve la preapproval ya
+// autorizada (flujo con card token). Fija el id de MP y deja el tenant activo.
+// El webhook reconcilia igualmente ante cualquier cambio posterior.
+export async function setSubscriptionActive(
+  tenantId: string,
+  mpSubscriptionId: string,
+): Promise<void> {
+  await db
+    .update(tenants)
+    .set({
+      mpSubscriptionId,
+      subscriptionStatus: 'active',
+      plan: 'active',
+      active: true,
+      pastDueAt: null,
+    })
+    .where(eq(tenants.id, tenantId));
+  invalidateTenantCache(tenantId);
+}
+
 // Cancela la suscripción del lado de la app: desactiva el tenant.
 export async function setCanceled(tenantId: string): Promise<void> {
   await db
