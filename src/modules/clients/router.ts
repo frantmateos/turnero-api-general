@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Type } from '@sinclair/typebox';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { requireTenantDb } from '../../lib/auth.js';
 import { tenantGuard } from '../../lib/guards.js';
@@ -54,5 +55,20 @@ export async function clientsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({ data: await service.update(requireTenantDb(req), req.params.id, req.body) }),
+  );
+
+  r.delete(
+    '/clients/:id',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: IdParam,
+        response: { 204: Type.Null(), 404: ErrorResponse },
+      },
+    },
+    async (req, reply) => {
+      await service.remove(requireTenantDb(req), req.params.id);
+      return reply.status(204).send(null);
+    },
   );
 }

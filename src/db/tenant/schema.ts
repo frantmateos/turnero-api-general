@@ -47,6 +47,7 @@ export const clients = pgTable('clients', {
   birthDate: date('birth_date'),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  deletedAt: timestamp('deleted_at'),
 });
 
 export const packages = pgTable('packages', {

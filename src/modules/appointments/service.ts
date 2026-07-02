@@ -216,14 +216,20 @@ export async function recordPayment(
 
 export async function deleteAppointment(db: TenantDb, id: string): Promise<void> {
   const row = await repo.remove(db, id);
-  if (row) return;
+  if (!row) {
+    const existing = await repo.findRaw(db, id);
+    if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+    throw Errors.conflict(
+      'No se puede eliminar un turno con cobro registrado',
+      'APPOINTMENT_NOT_DELETABLE',
+    );
+  }
 
-  const existing = await repo.findRaw(db, id);
-  if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
-  throw Errors.conflict(
-    'Solo se pueden eliminar turnos esperados sin cobro registrado',
-    'APPOINTMENT_NOT_DELETABLE',
-  );
+  // Mirror of updateAttendance: marking "present" consumed a package session,
+  // so deleting a present appointment must give it back.
+  if (row.attendance === 'present' && row.packageId) {
+    await releasePackage(db, row.packageId, row.treatmentId);
+  }
 }
 
 export async function pendingPayments(db: TenantDb, clientId?: string) {

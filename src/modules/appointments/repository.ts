@@ -122,13 +122,7 @@ export async function setAttendance(
 export async function remove(db: TenantDb, id: string): Promise<Appointment | undefined> {
   const [row] = await db
     .delete(appointments)
-    .where(
-      and(
-        eq(appointments.id, id),
-        eq(appointments.attendance, 'expected'),
-        sql`${appointments.amountPaid} = 0`,
-      ),
-    )
+    .where(and(eq(appointments.id, id), sql`${appointments.amountPaid} = 0`))
     .returning();
   return row;
 }
