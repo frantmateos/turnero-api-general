@@ -239,20 +239,56 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
     }),
   );
 
+  // Payment-id-only variant used by the caja movements feed (resolves the package
+  // from the payment). Registered before the parameterized package route.
+  r.delete(
+    '/packages/payments/:paymentId',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: Type.Object({ paymentId: Type.String({ format: 'uuid' }) }),
+        response: {
+          204: Type.Null(),
+          403: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await service.deletePayment(
+        requireTenantDb(req),
+        req.params.paymentId,
+        req.user.role,
+        await resolveLocalDate(req, undefined),
+        req.log,
+      );
+      return reply.status(204).send(null);
+    },
+  );
+
   r.delete(
     '/packages/:id/payments/:paymentId',
     {
       preHandler: tenantGuard,
       schema: {
         params: PaymentIdParam,
-        response: { 200: PackageResponse, 404: ErrorResponse },
+        response: {
+          200: PackageResponse,
+          403: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
       },
     },
     async (req) => ({
       data: await service.deletePayment(
         requireTenantDb(req),
-        req.params.id,
         req.params.paymentId,
+        req.user.role,
+        await resolveLocalDate(req, undefined),
+        req.log,
+        req.params.id,
       ),
     }),
   );

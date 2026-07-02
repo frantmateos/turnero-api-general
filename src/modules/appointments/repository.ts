@@ -180,6 +180,60 @@ export async function addPaymentAtomic(
   });
 }
 
+export async function findPaymentById(db: TenantDb, paymentId: string) {
+  const [row] = await db
+    .select({
+      id: appointmentPayments.id,
+      appointmentId: appointmentPayments.appointmentId,
+      amount: appointmentPayments.amount,
+      date: appointmentPayments.date,
+    })
+    .from(appointmentPayments)
+    .where(eq(appointmentPayments.id, paymentId))
+    .limit(1);
+  return row;
+}
+
+// Atomically deletes a payment (scoped to the appointment and to localDate's caja
+// day) and reverses amountPaid + paymentStatus. Mirror of addPaymentAtomic.
+// Returns the updated appointment, or null if no payment matched (wrong day).
+export async function deletePaymentAtomic(
+  db: TenantDb,
+  data: { appointmentId: string; paymentId: string; localDate: string },
+): Promise<Appointment | null> {
+  return db.transaction(async (tx) => {
+    const [deleted] = await tx
+      .delete(appointmentPayments)
+      .where(
+        and(
+          eq(appointmentPayments.id, data.paymentId),
+          eq(appointmentPayments.appointmentId, data.appointmentId),
+          ...dayRange(appointmentPayments.date, data.localDate),
+        ),
+      )
+      .returning({ amount: appointmentPayments.amount });
+
+    if (!deleted) return null;
+
+    const amountStr = String(deleted.amount);
+    const [updated] = await tx
+      .update(appointments)
+      .set({
+        amountPaid: sql`GREATEST(0, ${appointments.amountPaid} - ${amountStr}::numeric)`,
+        paymentStatus: sql`CASE
+          WHEN ${appointments.price} IS NULL THEN ${appointments.paymentStatus}
+          WHEN ${appointments.amountPaid} - ${amountStr}::numeric <= 0 THEN 'unpaid'
+          WHEN ${appointments.amountPaid} - ${amountStr}::numeric >= ${appointments.price} THEN 'paid'
+          ELSE 'partial'
+        END`,
+      })
+      .where(eq(appointments.id, data.appointmentId))
+      .returning();
+
+    return updated ?? null;
+  });
+}
+
 // Appointments with attendance=present and pending/partial payment.
 export async function pendingPayments(
   db: TenantDb,

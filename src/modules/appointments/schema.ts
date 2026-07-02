@@ -119,3 +119,8 @@ export const PendingPaymentItem = Type.Object({
 });
 
 export const PendingPaymentsResponse = DataResponse(Type.Array(PendingPaymentItem));
+
+export const PaymentIdParam = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  paymentId: Type.String({ format: 'uuid' }),
+});

@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
+import { dayRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import {
   clients,
@@ -309,6 +310,20 @@ export async function createPackagePayment(db: TenantDb, data: NewPackagePayment
 
 export async function deletePayment(db: TenantDb, paymentId: string): Promise<void> {
   await db.delete(packagePayments).where(eq(packagePayments.id, paymentId));
+}
+
+// Deletes a payment only if it falls within localDate's caja day. Returns true
+// if a row was deleted.
+export async function deletePaymentInDay(
+  db: TenantDb,
+  paymentId: string,
+  localDate: string,
+): Promise<boolean> {
+  const deleted = await db
+    .delete(packagePayments)
+    .where(and(eq(packagePayments.id, paymentId), ...dayRange(packagePayments.date, localDate)))
+    .returning({ id: packagePayments.id });
+  return deleted.length > 0;
 }
 
 export async function clientExists(db: TenantDb, clientId: string): Promise<boolean> {

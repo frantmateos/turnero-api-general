@@ -330,20 +330,36 @@ export async function registerPayment(
 
 export async function deletePayment(
   db: TenantDb,
-  packageId: string,
   paymentId: string,
+  role: string,
+  localDate: string,
+  log: FastifyBaseLogger,
+  expectedPackageId?: string,
 ): Promise<PackageFull> {
-  const pkg = await repo.findRaw(db, packageId);
-  if (!pkg || pkg.deletedAt) {
-    throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  if (role !== 'owner' && role !== 'admin') {
+    throw Errors.forbidden('Solo owner o admin pueden eliminar pagos', 'INSUFFICIENT_ROLE');
   }
-  const payment = await repo.findPayment(db, paymentId);
-  if (!payment || payment.packageId !== packageId) {
+
+  const [, payment] = await Promise.all([
+    ensureCashRegisterOpenToday(db, localDate),
+    repo.findPayment(db, paymentId),
+  ]);
+  if (!payment || (expectedPackageId && payment.packageId !== expectedPackageId)) {
     throw Errors.notFound('Pago no encontrado', 'PAYMENT_NOT_FOUND');
   }
 
-  await repo.deletePayment(db, paymentId);
-  const full = await assembleOne(db, packageId);
+  const pkg = await repo.findRaw(db, payment.packageId);
+  if (!pkg || pkg.deletedAt) {
+    throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+  }
+
+  const deleted = await repo.deletePaymentInDay(db, paymentId, localDate);
+  if (!deleted) {
+    throw Errors.conflict('El pago no pertenece a la caja de hoy', 'CASH_REGISTER_NOT_OPEN');
+  }
+  log.info({ packageId: payment.packageId, paymentId, amount: Number(payment.amount) }, 'Pago de paquete eliminado');
+
+  const full = await assembleOne(db, payment.packageId);
   return full!;
 }
 

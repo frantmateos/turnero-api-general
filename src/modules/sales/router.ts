@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Type } from '@sinclair/typebox';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { requireTenantDb, resolveLocalDate } from '../../lib/auth.js';
 import { tenantGuard } from '../../lib/guards.js';
@@ -63,5 +64,31 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
     async (req) => ({
       data: await service.recordPayment(requireTenantDb(req), req.params.id, { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }, req.log),
     }),
+  );
+
+  r.delete(
+    '/sales/:id',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: SaleIdParam,
+        response: {
+          204: Type.Null(),
+          403: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await service.deleteSale(
+        requireTenantDb(req),
+        req.params.id,
+        req.user.role,
+        await resolveLocalDate(req, undefined),
+        req.log,
+      );
+      return reply.status(204).send(null);
+    },
   );
 }

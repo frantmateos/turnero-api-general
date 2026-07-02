@@ -112,6 +112,30 @@ export async function recordPayment(
   return updated!;
 }
 
+export async function deleteSale(
+  db: TenantDb,
+  saleId: string,
+  role: string,
+  localDate: string,
+  log: FastifyBaseLogger,
+): Promise<void> {
+  if (role !== 'owner' && role !== 'admin') {
+    throw Errors.forbidden('Solo owner o admin pueden anular ventas', 'INSUFFICIENT_ROLE');
+  }
+
+  const [, sale] = await Promise.all([
+    ensureCashRegisterOpenToday(db, localDate),
+    repo.findSaleForDelete(db, saleId),
+  ]);
+  if (!sale) throw Errors.notFound('Venta no encontrada', 'SALE_NOT_FOUND');
+
+  const deleted = await repo.deleteSaleAtomic(db, { saleId, localDate });
+  if (!deleted) {
+    throw Errors.conflict('La venta no pertenece a la caja de hoy', 'CASH_REGISTER_NOT_OPEN');
+  }
+  log.info({ saleId, productId: sale.productId, quantity: sale.quantity }, 'Venta anulada');
+}
+
 export function pendingSales(db: TenantDb, opts?: { clientId?: string }) {
   return repo.pendingSales(db, opts);
 }

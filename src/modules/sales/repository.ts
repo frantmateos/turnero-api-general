@@ -129,6 +129,58 @@ export async function addPaymentAtomic(
   });
 }
 
+export async function findSaleForDelete(db: TenantDb, saleId: string) {
+  const [row] = await db
+    .select({
+      id: productSales.id,
+      productId: productSales.productId,
+      quantity: productSales.quantity,
+      trackStock: products.trackStock,
+      date: productSales.date,
+    })
+    .from(productSales)
+    .leftJoin(products, eq(products.id, productSales.productId))
+    .where(eq(productSales.id, saleId))
+    .limit(1);
+  return row;
+}
+
+// Annuls a sale atomically: restores stock (when the product tracks it), then
+// deletes its payments and the sale itself. Scoped to localDate's caja day.
+// Returns false if no sale matched that day (nothing changed). Inverse of
+// createWithStock.
+export async function deleteSaleAtomic(
+  db: TenantDb,
+  data: { saleId: string; localDate: string },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [sale] = await tx
+      .select({
+        productId: productSales.productId,
+        quantity: productSales.quantity,
+        trackStock: products.trackStock,
+      })
+      .from(productSales)
+      .leftJoin(products, eq(products.id, productSales.productId))
+      .where(and(eq(productSales.id, data.saleId), ...dayRange(productSales.date, data.localDate)))
+      .limit(1);
+
+    if (!sale) return false;
+
+    if (sale.trackStock) {
+      await tx
+        .update(products)
+        .set({ stock: sql`${products.stock} + ${sale.quantity}` })
+        .where(eq(products.id, sale.productId));
+    }
+
+    await tx.delete(salePayments).where(eq(salePayments.saleId, data.saleId));
+    await tx.delete(productSales).where(eq(productSales.id, data.saleId));
+
+    return true;
+  });
+}
+
 export async function findActiveProduct(db: TenantDb, productId: string) {
   const [row] = await db
     .select({

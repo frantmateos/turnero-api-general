@@ -214,6 +214,35 @@ export async function recordPayment(
   return getByIdFull(db, id);
 }
 
+export async function deletePayment(
+  db: TenantDb,
+  appointmentId: string,
+  paymentId: string,
+  role: string,
+  localDate: string,
+  log: FastifyBaseLogger,
+) {
+  if (role !== 'owner' && role !== 'admin') {
+    throw Errors.forbidden('Solo owner o admin pueden eliminar cobros', 'INSUFFICIENT_ROLE');
+  }
+
+  const [, payment] = await Promise.all([
+    ensureCashRegisterOpenToday(db, localDate),
+    repo.findPaymentById(db, paymentId),
+  ]);
+  if (!payment || payment.appointmentId !== appointmentId) {
+    throw Errors.notFound('Pago no encontrado', 'PAYMENT_NOT_FOUND');
+  }
+
+  const updated = await repo.deletePaymentAtomic(db, { appointmentId, paymentId, localDate });
+  if (!updated) {
+    throw Errors.conflict('El pago no pertenece a la caja de hoy', 'CASH_REGISTER_NOT_OPEN');
+  }
+  log.info({ appointmentId, paymentId, amount: Number(payment.amount) }, 'Cobro de turno eliminado');
+
+  return getByIdFull(db, appointmentId);
+}
+
 export async function deleteAppointment(db: TenantDb, id: string): Promise<void> {
   const row = await repo.remove(db, id);
   if (!row) {
