@@ -60,6 +60,19 @@ function mpVar(name: string): string | undefined {
   return nodeEnv === 'production' ? required(name) : optional(name);
 }
 
+// Monto mensual del plan (ARS) que se cobra en la suscripción. Se lee de env
+// para no hardcodearlo: un valor de prueba hardcodeado ya llegó a producción
+// una vez (cargos de $500 que el antifraude de MP marcaba como card-testing).
+// En prod es obligatorio y debe ser un entero > 0; en dev cae a 50000.
+function validatedPlanAmount(): number {
+  const raw = nodeEnv === 'production' ? required('MP_PLAN_AMOUNT_ARS') : process.env.MP_PLAN_AMOUNT_ARS ?? '50000';
+  const amount = Number(raw);
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new Error('MP_PLAN_AMOUNT_ARS debe ser un entero positivo (monto mensual del plan en ARS)');
+  }
+  return amount;
+}
+
 export const config = {
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: validatedJwtSecret(),
@@ -79,6 +92,7 @@ export const config = {
   // MercadoPago — opcional en dev/test, requerido en prod para billing
   mpAccessToken: mpVar('MP_ACCESS_TOKEN'),
   mpWebhookSecret: mpVar('MP_WEBHOOK_SECRET'),
+  mpPlanAmountArs: validatedPlanAmount(),
 } as const;
 
 export const isDev = config.nodeEnv === 'development';

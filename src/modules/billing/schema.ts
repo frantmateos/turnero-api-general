@@ -1,19 +1,17 @@
 import { Type } from '@sinclair/typebox';
 import { DataResponse, IsoDateTime, Nullable } from '../../lib/schemas.js';
 
-// El frontend tokeniza la tarjeta con el Brick y envía el card token (de un solo
-// uso) más el email ingresado por el pagador, que se usa como payer_email de la
-// preapproval. El backend nunca recibe datos crudos de la tarjeta.
-export const SubscribeRequest = Type.Object({
-  cardToken: Type.String({ minLength: 1 }),
-  payerEmail: Type.String({ format: 'email', minLength: 1 }),
-});
-
+// El alta no lleva body: el pagador autoriza la suscripción en el checkout de
+// MercadoPago y el payer_email sale del usuario autenticado.
+// El backend crea una preapproval `pending` y devuelve el init_point del
+// checkout de MP al que el frontend redirige para iniciar sesión y autorizar.
 export const SubscribeResponse = DataResponse(
-  Type.Object({ status: Type.Union([Type.Literal('active'), Type.Literal('pending')]) }),
+  Type.Object({ initPoint: Type.String() }),
 );
 
-export const CancelResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
+export const CancelResponse = DataResponse(
+  Type.Object({ ok: Type.Boolean(), accessUntil: Nullable(IsoDateTime) }),
+);
 
 export const BillingStatusResponse = DataResponse(
   Type.Object({
@@ -22,6 +20,8 @@ export const BillingStatusResponse = DataResponse(
     trialEndsAt: Nullable(IsoDateTime),
     daysLeft: Type.Number(),
     gracePeriodEndsAt: Nullable(IsoDateTime),
+    subscriptionEndsAt: Nullable(IsoDateTime),
+    planAmount: Type.Number(),
     paymentMethod: Nullable(
       Type.Object({
         brand: Nullable(Type.String()),

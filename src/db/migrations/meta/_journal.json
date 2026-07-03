@@ -50,6 +50,20 @@
       "when": 1783048378305,
       "tag": "0006_high_rocket_racer",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1783101117896,
+      "tag": "0007_volatile_dark_beast",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1783101543053,
+      "tag": "0008_yellow_logan",
+      "breakpoints": true
     }
   ]
 }

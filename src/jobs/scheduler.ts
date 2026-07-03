@@ -4,6 +4,8 @@ import { moduleLogger } from '../lib/logger.js';
 import { runTrialEnforcement } from './trial-enforcement.job.js';
 import { runTrialReminder } from './trial-reminder.job.js';
 import { runPastDueEnforcement } from './past-due-enforcement.job.js';
+import { runPastDueReminder } from './past-due-reminder.job.js';
+import { runSubscriptionExpiry } from './subscription-expiry.job.js';
 import { runRefreshTokenPurge } from './refresh-token-purge.job.js';
 
 const log = moduleLogger('scheduler');
@@ -44,6 +46,8 @@ export function registerJobs(): ScheduledTask[] {
     scheduleDaily('trial-enforcement', runTrialEnforcement),
     scheduleDaily('trial-reminder', runTrialReminder),
     scheduleDaily('past-due-enforcement', runPastDueEnforcement),
+    scheduleDaily('past-due-reminder', runPastDueReminder),
+    scheduleDaily('subscription-expiry', runSubscriptionExpiry),
     scheduleDaily('refresh-token-purge', runRefreshTokenPurge),
   ];
   log.info('Jobs programados (00:00 ART, diario)');
