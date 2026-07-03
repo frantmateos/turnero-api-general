@@ -2,12 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { billingGuard } from '../../lib/guards.js';
 import { ErrorResponse } from '../../lib/schemas.js';
-import {
-  BillingStatusResponse,
-  CancelResponse,
-  SubscribeRequest,
-  SubscribeResponse,
-} from './schema.js';
+import { BillingStatusResponse, CancelResponse, SubscribeResponse } from './schema.js';
 import * as service from './service.js';
 
 export async function billingRoutes(app: FastifyInstance): Promise<void> {
@@ -17,19 +12,18 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     '/billing/subscribe',
     {
       preHandler: billingGuard,
+      // Sin body: el alta no lleva input (el payer_email sale del usuario auth).
       schema: {
-        body: SubscribeRequest,
         response: {
           200: SubscribeResponse,
           400: ErrorResponse,
-          402: ErrorResponse,
-          404: ErrorResponse,
           409: ErrorResponse,
+          502: ErrorResponse,
         },
       },
     },
     async (req) => ({
-      data: await service.subscribe(req.tenant!, req.body.cardToken, req.body.payerEmail, req.log),
+      data: await service.subscribe(req.tenant!, req.user.userId, req.log),
     }),
   );
 

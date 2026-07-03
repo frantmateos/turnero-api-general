@@ -1,12 +1,54 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants,
   tenantPaymentMethods,
+  users,
   type Tenant,
   type TenantPaymentMethod,
 } from '../../db/global/schema.js';
 import { invalidateTenantCache } from '../../lib/tenant.js';
+
+// Email del usuario autenticado, usado como payer_email de la preapproval. El
+// JWT no lo incluye, así que lo leemos de la fila del usuario.
+export async function findUserEmail(userId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ email: users.email })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row?.email ?? null;
+}
+
+// Contacto del owner del tenant, para avisos de billing (dunning). El webhook no
+// tiene un usuario en contexto, así que resuelve el owner por tenant.
+export async function findTenantOwnerContact(
+  tenantId: string,
+): Promise<{ email: string; firstName: string } | null> {
+  const [row] = await db
+    .select({ email: users.email, firstName: users.firstName })
+    .from(users)
+    .where(and(eq(users.tenantId, tenantId), eq(users.role, 'owner')))
+    .limit(1);
+  return row ?? null;
+}
+
+// Reclama el envío del email inmediato de pago rechazado: solo pasa si
+// past_due_reminder_sent_at está en null. Evita reenviarlo en cada reintento de
+// MP. Devuelve false si ya se había reclamado.
+export async function claimPastDueReminder(tenantId: string): Promise<boolean> {
+  const rows = await db
+    .update(tenants)
+    .set({ pastDueReminderSentAt: new Date() })
+    .where(and(eq(tenants.id, tenantId), isNull(tenants.pastDueReminderSentAt)))
+    .returning({ id: tenants.id });
+  return rows.length > 0;
+}
+
+// Revierte el claim del email inmediato si el envío falló (reintenta luego).
+export async function unclaimPastDueReminder(tenantId: string): Promise<void> {
+  await db.update(tenants).set({ pastDueReminderSentAt: null }).where(eq(tenants.id, tenantId));
+}
 
 // Datos no sensibles de la tarjeta a persistir para mostrar al cliente.
 export interface PaymentMethodData {
@@ -24,36 +66,38 @@ export async function setSubscriptionPending(
 ): Promise<void> {
   await db
     .update(tenants)
-    .set({ mpSubscriptionId, subscriptionStatus: 'pending' })
+    // Limpiamos subscriptionEndsAt: si venía de una cancelación a fin de período,
+    // reactivar deja sin efecto ese vencimiento programado.
+    .set({ mpSubscriptionId, subscriptionStatus: 'pending', subscriptionEndsAt: null })
     .where(eq(tenants.id, tenantId));
   invalidateTenantCache(tenantId);
 }
 
-// Activa la suscripción del lado de la app cuando MP devuelve la preapproval ya
-// autorizada (flujo con card token). Fija el id de MP y deja el tenant activo.
-// El webhook reconcilia igualmente ante cualquier cambio posterior.
-export async function setSubscriptionActive(
-  tenantId: string,
-  mpSubscriptionId: string,
-): Promise<void> {
-  await db
-    .update(tenants)
-    .set({
-      mpSubscriptionId,
-      subscriptionStatus: 'active',
-      plan: 'active',
-      active: true,
-      pastDueAt: null,
-    })
-    .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Cancela la suscripción del lado de la app: desactiva el tenant.
+// Cancela la suscripción del lado de la app y desactiva el tenant de inmediato.
+// Se usa cuando no hay período pago pendiente (p. ej. cancelar durante past_due).
 export async function setCanceled(tenantId: string): Promise<void> {
   await db
     .update(tenants)
-    .set({ subscriptionStatus: 'canceled', plan: 'canceled', active: false })
+    .set({ subscriptionStatus: 'canceled', plan: 'canceled', active: false, subscriptionEndsAt: null })
+    .where(eq(tenants.id, tenantId));
+  invalidateTenantCache(tenantId);
+}
+
+// Cancela "a fin de período": marca la suscripción como canceled pero CONSERVA
+// el acceso (plan 'active' + active) hasta `endsAt` (= next_payment_date del
+// período ya pagado). Fija plan/active explícitamente para que el estado quede
+// coherente (con acceso) aunque el tenant viniera de un estado inconsistente.
+// El job de expiración lo desactiva al vencer esa fecha.
+export async function setCanceledAtPeriodEnd(tenantId: string, endsAt: Date): Promise<void> {
+  await db
+    .update(tenants)
+    .set({
+      plan: 'active',
+      active: true,
+      subscriptionStatus: 'canceled',
+      subscriptionEndsAt: endsAt,
+      pastDueAt: null,
+    })
     .where(eq(tenants.id, tenantId));
   invalidateTenantCache(tenantId);
 }

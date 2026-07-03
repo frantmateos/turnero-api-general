@@ -1,0 +1,1 @@
+ALTER TABLE "tenants" ADD COLUMN "past_due_final_notice_sent_at" timestamp with time zone;

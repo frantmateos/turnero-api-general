@@ -14,7 +14,17 @@ export const tenants = pgTable('tenants', {
   mpSubscriptionId: text('mp_subscription_id'),
   subscriptionStatus: text('subscription_status'), // trialing | active | past_due | canceled | paused
   pastDueAt: timestamptz('past_due_at'),
+  // Fecha hasta la que el tenant conserva acceso tras cancelar (= next_payment_date
+  // del período ya pagado). Mientras subscriptionStatus='canceled' y esta fecha es
+  // futura, el tenant sigue activo; el job de expiración lo desactiva al vencer.
+  subscriptionEndsAt: timestamptz('subscription_ends_at'),
   trialReminderSentAt: timestamptz('trial_reminder_sent_at'),
+  // Claim del email inmediato de pago rechazado (dunning): evita reenviarlo en
+  // cada reintento de MP. Se limpia al recuperar el pago (volver a active).
+  pastDueReminderSentAt: timestamptz('past_due_reminder_sent_at'),
+  // Claim del "último aviso" antes de suspender por fin de gracia. Se limpia al
+  // recuperar el pago.
+  pastDueFinalNoticeSentAt: timestamptz('past_due_final_notice_sent_at'),
 }, (t) => [
   // El webhook de MP busca el tenant por mp_subscription_id en cada evento.
   index('idx_tenants_mp_subscription_id').on(t.mpSubscriptionId),

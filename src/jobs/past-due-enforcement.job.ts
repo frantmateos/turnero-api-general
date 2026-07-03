@@ -3,12 +3,12 @@ import { db } from '../db/index.js';
 import { tenants } from '../db/global/schema.js';
 import { invalidateTenantCache } from '../lib/tenant.js';
 import { moduleLogger } from '../lib/logger.js';
+import { GRACE_DAYS } from '../modules/billing/constants.js';
 
 const log = moduleLogger('past-due-enforcement');
-const GRACE_DAYS = 7;
 
 // Job diario: bloquea en un solo UPDATE los tenants con past_due cuyo período
-// de gracia (7 días) ya venció.
+// de gracia ya venció.
 export async function runPastDueEnforcement(): Promise<void> {
   const rows = await db
     .update(tenants)

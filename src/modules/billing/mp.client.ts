@@ -16,7 +16,9 @@ function sanitizePath(path: string): string {
 }
 
 const MP_BASE_URL = 'https://api.mercadopago.com';
-const PLAN_AMOUNT_ARS = 500; // TODO: restaurar a 50000 — bajado temporalmente para prueba en producción
+// Monto mensual del plan (ARS). Configurable por env (MP_PLAN_AMOUNT_ARS) para
+// no volver a hardcodear un valor de prueba que termine cobrándose en prod.
+const PLAN_AMOUNT_ARS = config.mpPlanAmountArs;
 
 // Estados posibles de una suscripción (preapproval) en MercadoPago.
 export type MpPreapprovalStatus = 'pending' | 'authorized' | 'paused' | 'cancelled';
@@ -26,6 +28,9 @@ export interface MpPreapproval {
   status: MpPreapprovalStatus;
   payer_email?: string;
   init_point?: string;
+  // Fecha del próximo cobro programado = fin del período ya pagado. Se usa para
+  // conservar el acceso hasta esa fecha cuando el tenant cancela.
+  next_payment_date?: string;
   [key: string]: unknown;
 }
 
@@ -118,15 +123,16 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-// Crea una suscripción (preapproval) autorizada a partir de un card token
-// generado por el frontend (Brick). La tarjeta se tokeniza in-page: el pagador
-// NO necesita iniciar sesión en MercadoPago. Devuelve el id y el estado real
-// devuelto por MP (`authorized` tras el cargo de verificación, o `pending`).
-export async function createSubscription(
+// Crea una suscripción (preapproval) en estado `pending`, SIN medio de pago
+// definido: MP devuelve un `init_point` al que redirigimos al pagador para que
+// inicie sesión en su cuenta de MercadoPago y autorice el débito recurrente
+// (saldo o tarjeta guardada). El primer cobro y la activación los confirma el
+// webhook (pending → authorized). `payer_email` es el email del titular; MP lo
+// usa como referencia del pagador en el checkout.
+export async function createPendingSubscription(
   tenantId: string,
   payerEmail: string,
-  cardTokenId: string,
-): Promise<{ subscriptionId: string; status: MpPreapprovalStatus }> {
+): Promise<{ subscriptionId: string; initPoint: string }> {
   const sub = await mpFetch<MpPreapproval>('/preapproval', {
     method: 'POST',
     // Clave de idempotencia única por intento: evita preapprovals duplicadas si
@@ -142,27 +148,17 @@ export async function createSubscription(
       },
       back_url: `${config.appUrl}/${tenantId}/settings/billing`,
       payer_email: payerEmail,
-      card_token_id: cardTokenId,
       external_reference: tenantId,
-      status: 'authorized',
+      status: 'pending',
     }),
   });
 
-  return { subscriptionId: sub.id, status: sub.status };
-}
+  if (!sub.init_point) {
+    log.error({ tenantId, subscriptionId: sub.id }, 'Preapproval pending sin init_point');
+    throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
+  }
 
-// Actualiza la tarjeta de una suscripción existente y la deja autorizada. Se usa
-// para reactivar tenants en past_due/paused sin crear una preapproval nueva
-// (ahora es posible porque capturamos el card token in-page). Devuelve el estado
-// real de la suscripción tras la actualización.
-export async function updateSubscriptionCard(
-  mpSubscriptionId: string,
-  cardTokenId: string,
-): Promise<MpPreapproval> {
-  return mpFetch<MpPreapproval>(`/preapproval/${mpSubscriptionId}`, {
-    method: 'PUT',
-    body: JSON.stringify({ card_token_id: cardTokenId, status: 'authorized' }),
-  });
+  return { subscriptionId: sub.id, initPoint: sub.init_point };
 }
 
 // Consulta el estado actual de una suscripción en MP.

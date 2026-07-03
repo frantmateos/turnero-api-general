@@ -17,7 +17,15 @@ import {
   type MpAuthorizedPayment,
   type MpPreapprovalStatus,
 } from './mp.client.js';
-import { findTenantByMpSubscriptionId, upsertPaymentMethod } from './repository.js';
+import {
+  findTenantByMpSubscriptionId,
+  findTenantOwnerContact,
+  claimPastDueReminder,
+  unclaimPastDueReminder,
+  upsertPaymentMethod,
+} from './repository.js';
+import { sendPaymentFailedEmail } from '../../lib/email.js';
+import { GRACE_DAYS } from './constants.js';
 
 interface WebhookBody {
   type?: string;
@@ -26,14 +34,31 @@ interface WebhookBody {
 }
 
 // Cambios a aplicar al tenant según el estado de MP. `undefined` = sin cambio.
-type TenantPatch = { plan?: string; subscriptionStatus: string; active?: boolean; pastDueAt?: Date | null };
+type TenantPatch = {
+  plan?: string;
+  subscriptionStatus: string;
+  active?: boolean;
+  pastDueAt?: Date | null;
+  subscriptionEndsAt?: Date | null;
+  pastDueReminderSentAt?: Date | null;
+  pastDueFinalNoticeSentAt?: Date | null;
+};
 
 function patchForStatus(status: MpPreapprovalStatus): TenantPatch | null {
   switch (status) {
     case 'authorized':
-      // Una suscripción autorizada ya no está en mora: limpiamos pastDueAt para
-      // que no quede un período de gracia fantasma tras una reactivación.
-      return { plan: 'active', subscriptionStatus: 'active', active: true, pastDueAt: null };
+      // Una suscripción autorizada ya no está en mora ni tiene cancelación
+      // programada: limpiamos pastDueAt y subscriptionEndsAt para no dejar un
+      // período de gracia o un vencimiento fantasma tras una reactivación.
+      return {
+        plan: 'active',
+        subscriptionStatus: 'active',
+        active: true,
+        pastDueAt: null,
+        subscriptionEndsAt: null,
+        pastDueReminderSentAt: null,
+        pastDueFinalNoticeSentAt: null,
+      };
     case 'pending':
       return { subscriptionStatus: 'pending' }; // plan y active sin cambio
     case 'paused':
@@ -58,7 +83,15 @@ function patchForRecurringPayment(
 ): TenantPatch | null {
   switch (ap.payment?.status) {
     case 'approved':
-      return { plan: 'active', subscriptionStatus: 'active', active: true, pastDueAt: null };
+      return {
+        plan: 'active',
+        subscriptionStatus: 'active',
+        active: true,
+        pastDueAt: null,
+        subscriptionEndsAt: null,
+        pastDueReminderSentAt: null,
+        pastDueFinalNoticeSentAt: null,
+      };
     case 'rejected':
     case 'cancelled':
       return {
@@ -166,6 +199,25 @@ async function resolvePreapprovalPatch(
     log.warn({ subscriptionId: sub.id }, 'Sin tenant para la suscripción');
     return null;
   }
+
+  // Cancelación a fin de período: nosotros cancelamos la preapproval en MP a
+  // propósito para frenar cobros, pero el tenant conserva acceso hasta
+  // subscriptionEndsAt. El evento `cancelled` que dispara MP es ESPERADO: no
+  // debe desactivar el acceso que preservamos (lo hace el job de expiración al
+  // vencer la fecha). Ignoramos ese evento mientras el acceso siga vigente.
+  if (
+    sub.status === 'cancelled' &&
+    tenant.subscriptionStatus === 'canceled' &&
+    tenant.subscriptionEndsAt &&
+    tenant.subscriptionEndsAt.getTime() > Date.now()
+  ) {
+    log.info(
+      { tenantId: tenant.id, subscriptionEndsAt: tenant.subscriptionEndsAt.toISOString() },
+      'Evento cancelled ignorado: cancelación a fin de período con acceso vigente',
+    );
+    return null;
+  }
+
   const patch = patchForStatus(sub.status);
   if (!patch) {
     log.warn({ status: sub.status, tenantId: tenant.id }, 'Estado de MP no manejado');
@@ -200,7 +252,33 @@ async function resolveRecurringPaymentPatch(
     void persistCardFromPayment(tenant.id, ap.payment.id, log);
   }
 
+  // Pago rechazado → past_due: avisamos por email (una sola vez por episodio,
+  // vía claim). Fire-and-forget: el aviso no debe demorar ni romper el patch.
+  if (patch.subscriptionStatus === 'past_due') {
+    void notifyPaymentFailed(tenant.id, log);
+  }
+
   return { tenantId: tenant.id, patch };
+}
+
+// Envía el email inmediato de pago rechazado, reclamándolo primero para no
+// duplicarlo en los reintentos de MP. El deadline de gracia se calcula desde el
+// primer fallo (pastDueAt) + GRACE_DAYS. Best-effort: cualquier fallo se loguea.
+async function notifyPaymentFailed(tenantId: string, log: FastifyBaseLogger): Promise<void> {
+  try {
+    if (!(await claimPastDueReminder(tenantId))) return;
+    const contact = await findTenantOwnerContact(tenantId);
+    if (!contact) {
+      log.warn({ tenantId }, 'Sin owner para avisar pago rechazado');
+      return;
+    }
+    const graceEndsAt = new Date(Date.now() + GRACE_DAYS * 24 * 60 * 60 * 1000);
+    await sendPaymentFailedEmail(contact.email, contact.firstName, tenantId, graceEndsAt);
+  } catch (err) {
+    // Revertimos el claim para reintentar en el próximo evento/reintento de MP.
+    await unclaimPastDueReminder(tenantId).catch(() => {});
+    log.warn({ err, tenantId }, 'No se pudo enviar el aviso de pago rechazado');
+  }
 }
 
 // Persiste los datos no sensibles de la tarjeta (marca, últimos 4, vencimiento)
