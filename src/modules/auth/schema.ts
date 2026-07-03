@@ -16,29 +16,21 @@ export const LoginBody = Type.Object({
   password: Type.String({ minLength: 1 }),
 });
 
+// El refresh token ya no viaja en el body: se entrega en una cookie httpOnly
+// (Set-Cookie) y por eso no aparece en estas respuestas.
 export const LoginResponse = DataResponse(
   Type.Object({
     accessToken: Type.String(),
-    refreshToken: Type.String(),
     token: Type.String(),
     user: UserPublic,
   }),
 );
 
-export const RefreshBody = Type.Object({
-  refreshToken: Type.String({ minLength: 1 }),
-});
-
 export const RefreshResponse = DataResponse(
   Type.Object({
     accessToken: Type.String(),
-    refreshToken: Type.String(),
   }),
 );
-
-export const LogoutBody = Type.Object({
-  refreshToken: Type.String({ minLength: 1 }),
-});
 
 export const LogoutResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
 
@@ -53,7 +45,6 @@ export const RegisterTenantBody = Type.Object({
 export const RegisterResponse = DataResponse(
   Type.Object({
     accessToken: Type.String(),
-    refreshToken: Type.String(),
     token: Type.String(),
     user: UserPublic,
     tenantId: Type.String({ format: 'uuid' }),

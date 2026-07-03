@@ -88,6 +88,9 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   try {
     res = await fetch(`${MP_BASE_URL}${path}`, {
       ...init,
+      // Sin timeout, una conexión colgada de MP retiene el request del usuario
+      // (y el webhook) indefinidamente. 10s cubre la latencia p99 de MP.
+      signal: AbortSignal.timeout(10_000),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',

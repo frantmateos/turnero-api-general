@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { dateRange, dayRange } from '../../lib/date-range.js';
-import type { TenantDb } from '../../db/index.js';
+import type { TenantDb, TenantDbOrTx } from '../../db/index.js';
 import {
   appointmentPayments,
   appointments,
@@ -66,7 +66,7 @@ export async function findDetailed(db: TenantDb, id: string) {
   return row;
 }
 
-export async function findRaw(db: TenantDb, id: string): Promise<Appointment | undefined> {
+export async function findRaw(db: TenantDbOrTx, id: string): Promise<Appointment | undefined> {
   const [row] = await db.select().from(appointments).where(eq(appointments.id, id)).limit(1);
   return row;
 }
@@ -107,7 +107,7 @@ export async function update(
 }
 
 export async function setAttendance(
-  db: TenantDb,
+  db: TenantDbOrTx,
   id: string,
   attendance: string,
 ): Promise<Appointment | undefined> {
@@ -119,7 +119,7 @@ export async function setAttendance(
   return row;
 }
 
-export async function remove(db: TenantDb, id: string): Promise<Appointment | undefined> {
+export async function remove(db: TenantDbOrTx, id: string): Promise<Appointment | undefined> {
   const [row] = await db
     .delete(appointments)
     .where(and(eq(appointments.id, id), sql`${appointments.amountPaid} = 0`))
@@ -235,6 +235,11 @@ export async function deletePaymentAtomic(
 }
 
 // Appointments with attendance=present and pending/partial payment.
+// Piso de 12 meses + límite: la lista de impagos crece para siempre; deudas
+// más viejas que eso no se gestionan desde esta pantalla.
+const PENDING_LOOKBACK = sql`now() - interval '12 months'`;
+const PENDING_LIMIT = 100;
+
 export async function pendingPayments(
   db: TenantDb,
   filters: { clientId?: string } = {},
@@ -244,7 +249,10 @@ export async function pendingPayments(
     inArray(appointments.paymentStatus, ['unpaid', 'partial']),
     isNull(appointments.packageId),
   ];
+  // La deuda de un cliente puntual se devuelve completa (barata vía índice);
+  // el piso solo acota la lista global.
   if (filters.clientId) conds.push(eq(appointments.clientId, filters.clientId));
+  else conds.push(sql`${appointments.datetime} >= ${PENDING_LOOKBACK}`);
 
   return db
     .select({
@@ -266,7 +274,8 @@ export async function pendingPayments(
     .leftJoin(treatments, eq(treatments.id, appointments.treatmentId))
     .leftJoin(employees, eq(employees.id, appointments.employeeId))
     .where(and(...conds))
-    .orderBy(appointments.datetime);
+    .orderBy(appointments.datetime)
+    .limit(filters.clientId ? 1000 : PENDING_LIMIT);
 }
 
 export async function treatmentInfo(db: TenantDb, id: string) {

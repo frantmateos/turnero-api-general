@@ -1,3 +1,4 @@
+import compress from '@fastify/compress';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -35,6 +36,9 @@ import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
+    // Detrás del proxy de Railway/Cloudflare: sin esto req.ip es la IP del
+    // proxy y todos los clientes comparten los buckets del rate limit.
+    trustProxy: true,
     // En test desactivamos el logging; fuera de test usamos la instancia Pino
     // compartida (misma config/redacts que los jobs y el resto del código).
     // Cast a FastifyBaseLogger: pasar la instancia pino concreta haría que
@@ -63,6 +67,9 @@ export async function buildApp(): Promise<FastifyInstance> {
     crossOriginResourcePolicy: { policy: 'cross-origin' },
   });
   await app.register(cookie);
+  // Railway no comprime respuestas de aplicación; los listados/reportes JSON
+  // comprimen 5-10x. threshold evita el overhead en respuestas chicas.
+  await app.register(compress, { global: true, encodings: ['gzip'], threshold: 1024 });
   await app.register(jwt, { secret: config.jwtSecret, sign: { expiresIn: '15m' } });
 
   if (config.nodeEnv !== 'test') {
@@ -187,6 +194,7 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
   const { db, sql } = await import('./db/index.js');
   const { tenants, users } = await import('./db/global/schema.js');
   const { issueRefresh } = await import('./lib/token-store.js');
+  const { setRefreshCookie } = await import('./lib/auth.js');
 
   await app.register(oauth2, {
     name: 'googleOAuth2',
@@ -272,17 +280,11 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
         return reply.redirect(`${config.appUrl}/login?error=oauth_failed`);
       }
 
-      const jwtAccessToken = await reply.jwtSign({
-        userId: user.id,
-        tenantId: user.tenantId,
-        role: user.role,
-        emailVerified: user.emailVerified,
-      });
-      const refreshToken = issueRefresh(user.id);
-
-      return reply.redirect(
-        `${config.appUrl}/${user.tenantId}/agenda?access_token=${jwtAccessToken}&refresh_token=${refreshToken}`,
-      );
+      // Nada de tokens en la URL (quedarían en historial, logs y Referer):
+      // se setea el refresh token como cookie httpOnly y el frontend obtiene
+      // su access token con un silent refresh al cargar.
+      setRefreshCookie(reply, await issueRefresh(user.id));
+      return reply.redirect(`${config.appUrl}/${user.tenantId}/agenda`);
     } catch (err) {
       req.log.error({ err, module: 'google-oauth' }, 'Error en callback de Google OAuth');
       return reply.redirect(`${config.appUrl}/login?error=oauth_failed`);
@@ -295,7 +297,29 @@ async function start(): Promise<void> {
   try {
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info({ port: config.port }, 'Servidor escuchando');
-    registerJobs();
+    const tasks = registerJobs();
+
+    // Shutdown ordenado ante SIGTERM/SIGINT (Railway envía SIGTERM en cada
+    // deploy): frenar crons, esperar requests en vuelo, cerrar pools de DB.
+    let shuttingDown = false;
+    const shutdown = (signal: NodeJS.Signals): void => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      app.log.info({ signal }, 'Apagando servidor');
+      void (async () => {
+        try {
+          for (const task of tasks) void task.stop();
+          await app.close();
+          await closeAll();
+          process.exit(0);
+        } catch (err) {
+          app.log.error({ err }, 'Error durante el shutdown');
+          process.exit(1);
+        }
+      })();
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
   } catch (err) {
     app.log.error({ err }, 'Fallo al iniciar el servidor');
     await closeAll();

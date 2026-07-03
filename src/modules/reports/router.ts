@@ -5,6 +5,7 @@ import { tenantGuard } from '../../lib/guards.js';
 import {
   EmployeeRankingResponse,
   FrequentClientsResponse,
+  PendingCountsResponse,
   RangeQuery,
   RevenueResponse,
   TreatmentRankingResponse,
@@ -48,5 +49,14 @@ export async function reportsRoutes(app: FastifyInstance): Promise<void> {
       schema: { querystring: RangeQuery, response: { 200: FrequentClientsResponse } },
     },
     async (req) => ({ data: await service.frequentClients(requireTenantDb(req), req.query) }),
+  );
+
+  r.get(
+    '/reports/pending-counts',
+    {
+      preHandler: tenantGuard,
+      schema: { response: { 200: PendingCountsResponse } },
+    },
+    async (req) => ({ data: await service.pendingCounts(requireTenantDb(req)) }),
   );
 }

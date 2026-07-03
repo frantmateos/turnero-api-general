@@ -34,10 +34,13 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
     '/appointments/pending-payments',
     {
       preHandler: tenantGuard,
-      schema: { response: { 200: PendingPaymentsResponse } },
+      schema: {
+        querystring: Type.Object({ clientId: Type.Optional(Type.String({ format: 'uuid' })) }),
+        response: { 200: PendingPaymentsResponse },
+      },
     },
     async (req) => ({
-      data: await service.pendingPayments(requireTenantDb(req)),
+      data: await service.pendingPayments(requireTenantDb(req), req.query.clientId),
     }),
   );
 

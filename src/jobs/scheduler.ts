@@ -1,46 +1,51 @@
 import cron, { type ScheduledTask } from 'node-cron';
+import { sql } from '../db/index.js';
 import { moduleLogger } from '../lib/logger.js';
 import { runTrialEnforcement } from './trial-enforcement.job.js';
 import { runTrialReminder } from './trial-reminder.job.js';
 import { runPastDueEnforcement } from './past-due-enforcement.job.js';
+import { runRefreshTokenPurge } from './refresh-token-purge.job.js';
 
 const log = moduleLogger('scheduler');
 const TIMEZONE = 'America/Argentina/Buenos_Aires';
 const DAILY_AT_MIDNIGHT = '0 0 * * *'; // 00:00 hora Argentina (inicio del día)
 
+// Corre el job bajo un advisory lock de Postgres para que, con 2+ instancias
+// del API (o deploys solapados), cada job corra una sola vez. Se usa el lock
+// transaccional (xact) dentro de sql.begin: queda atado a UNA conexión y se
+// libera automáticamente al cerrar la transacción, incluso si el job crashea.
+async function withJobLock(name: string, fn: () => Promise<void>): Promise<void> {
+  await sql.begin(async (tx) => {
+    const [row] = await tx<[{ locked: boolean }]>`
+      SELECT pg_try_advisory_xact_lock(hashtext(${name})) AS locked
+    `;
+    if (!row?.locked) {
+      log.info({ job: name }, 'Lock ocupado: otra instancia está corriendo el job');
+      return;
+    }
+    await fn();
+  });
+}
+
+function scheduleDaily(name: string, fn: () => Promise<void>): ScheduledTask {
+  return cron.schedule(
+    DAILY_AT_MIDNIGHT,
+    () => {
+      void withJobLock(name, fn).catch((err) => log.error({ err, job: name }, 'Job falló'));
+    },
+    { timezone: TIMEZONE, name },
+  );
+}
+
 // Programa los jobs diarios. Devuelve los handles para poder detenerlos
-// en un eventual shutdown. El .catch a nivel job evita unhandled rejections.
+// en el shutdown.
 export function registerJobs(): ScheduledTask[] {
-  const enforcement = cron.schedule(
-    DAILY_AT_MIDNIGHT,
-    () => {
-      void runTrialEnforcement().catch((err) =>
-        log.error({ err, job: 'trial-enforcement' }, 'Job falló'),
-      );
-    },
-    { timezone: TIMEZONE, name: 'trial-enforcement' },
-  );
-
-  const reminder = cron.schedule(
-    DAILY_AT_MIDNIGHT,
-    () => {
-      void runTrialReminder().catch((err) =>
-        log.error({ err, job: 'trial-reminder' }, 'Job falló'),
-      );
-    },
-    { timezone: TIMEZONE, name: 'trial-reminder' },
-  );
-
-  const pastDue = cron.schedule(
-    DAILY_AT_MIDNIGHT,
-    () => {
-      void runPastDueEnforcement().catch((err) =>
-        log.error({ err, job: 'past-due-enforcement' }, 'Job falló'),
-      );
-    },
-    { timezone: TIMEZONE, name: 'past-due-enforcement' },
-  );
-
+  const tasks = [
+    scheduleDaily('trial-enforcement', runTrialEnforcement),
+    scheduleDaily('trial-reminder', runTrialReminder),
+    scheduleDaily('past-due-enforcement', runPastDueEnforcement),
+    scheduleDaily('refresh-token-purge', runRefreshTokenPurge),
+  ];
   log.info('Jobs programados (00:00 ART, diario)');
-  return [enforcement, reminder, pastDue];
+  return tasks;
 }

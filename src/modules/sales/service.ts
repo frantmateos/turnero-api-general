@@ -2,13 +2,18 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
+import { resolveRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
 import * as repo from './repository.js';
 import type { CreateSaleBody, ListSalesQuery, RecordSalePaymentBody } from './schema.js';
 
 export function list(db: TenantDb, query: Static<typeof ListSalesQuery>) {
-  return repo.list(db, query);
+  // Sin filtros el listado devolvería toda la historia de ventas: default
+  // últimos 30 días. `date` puntual se respeta tal cual.
+  if (query.date) return repo.list(db, { date: query.date });
+  const range = resolveRange(query, { defaultDays: 30, maxDays: 366 });
+  return repo.list(db, range);
 }
 
 export async function create(

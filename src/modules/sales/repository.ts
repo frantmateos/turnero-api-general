@@ -196,9 +196,12 @@ export async function findActiveProduct(db: TenantDb, productId: string) {
 }
 
 // Sales with pending payment (pending or partial), optionally filtered by client.
+// La lista global lleva piso de 12 meses + límite (crece para siempre); la
+// consulta por cliente puntual se devuelve completa.
 export function pendingSales(db: TenantDb, opts?: { clientId?: string }) {
   const conds: SQL[] = [inArray(productSales.paymentStatus, ['pending', 'partial'])];
   if (opts?.clientId) conds.push(eq(productSales.clientId, opts.clientId));
+  else conds.push(sql`${productSales.date} >= now() - interval '12 months'`);
 
   return db
     .select({
@@ -221,5 +224,6 @@ export function pendingSales(db: TenantDb, opts?: { clientId?: string }) {
     .leftJoin(products, eq(products.id, productSales.productId))
     .leftJoin(clients, eq(clients.id, productSales.clientId))
     .where(and(...conds))
-    .orderBy(asc(productSales.date));
+    .orderBy(asc(productSales.date))
+    .limit(opts?.clientId ? 1000 : 100);
 }

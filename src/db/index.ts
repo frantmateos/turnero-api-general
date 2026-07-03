@@ -23,6 +23,12 @@ export { globalSchema, tenantSchema };
 export type GlobalDb = PostgresJsDatabase<typeof globalSchema>;
 export type TenantDb = PostgresJsDatabase<typeof tenantSchema>;
 
+// Transacción de un TenantDb (lo que recibe el callback de db.transaction).
+// TenantDbOrTx permite que un repo corra igual dentro o fuera de una
+// transacción: pasarle una tx anida como SAVEPOINT.
+export type TenantTx = Parameters<Parameters<TenantDb['transaction']>[0]>[0];
+export type TenantDbOrTx = TenantDb | TenantTx;
+
 // Cache de pools por tenant. Cada pool fija el search_path a nivel de conexión
 // (parámetro de arranque), por lo que todas sus conexiones ya apuntan al schema
 // del tenant sin necesidad de SET por query. Evita la contaminación del pool

@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
 import { dayRange } from '../../lib/date-range.js';
-import type { TenantDb } from '../../db/index.js';
+import type { TenantDb, TenantDbOrTx } from '../../db/index.js';
 import {
   clients,
   packagePayments,
@@ -24,7 +24,6 @@ export interface PackageBase {
   usedSessions: number;
   totalPrice: string;
   paymentMode: 'full_payment' | 'per_session';
-  totalAmountPaid: string;
   purchaseDate: string;
   active: boolean;
   status: 'active' | 'completed' | 'cancelled';
@@ -39,10 +38,8 @@ const packageSelection = {
   usedSessions: packages.usedSessions,
   totalPrice: packages.totalPrice,
   paymentMode: packages.paymentMode,
-  totalAmountPaid: sql<string>`coalesce((
-    select sum(${packagePayments.amount}) from ${packagePayments}
-    where ${packagePayments.packageId} = ${packages.id}
-  ), 0)`,
+  // totalAmountPaid se calcula en el service desde las filas de pagos ya
+  // cargadas en assemble() — sin subquery correlacionada por fila.
   purchaseDate: packages.purchaseDate,
   active: packages.active,
   status: packages.status,
@@ -67,13 +64,22 @@ export function listWithPendingBalance(db: TenantDb) {
     .from(packages)
     .innerJoin(clients, eq(clients.id, packages.clientId))
     .leftJoin(packagePayments, eq(packagePayments.packageId, packages.id))
-    .where(and(isNull(packages.deletedAt), ne(packages.status, 'cancelled')))
+    .where(
+      and(
+        isNull(packages.deletedAt),
+        ne(packages.status, 'cancelled'),
+        // Piso de 12 meses + límite: sin esto agrega toda la historia de
+        // paquetes×pagos del tenant en cada request.
+        sql`${packages.purchaseDate} >= now() - interval '12 months'`,
+      ),
+    )
     .groupBy(
       packages.id, packages.clientId, packages.name, packages.totalPrice,
       packages.status, packages.purchaseDate, clients.firstName, clients.lastName, clients.phone,
     )
     .having(sql`${packages.totalPrice} > coalesce(sum(${packagePayments.amount}), 0)`)
-    .orderBy(desc(sql`${packages.totalPrice} - coalesce(sum(${packagePayments.amount}), 0)`));
+    .orderBy(desc(sql`${packages.totalPrice} - coalesce(sum(${packagePayments.amount}), 0)`))
+    .limit(100);
 }
 
 export function listBaseByClient(db: TenantDb, clientId: string): Promise<PackageBase[]> {
@@ -143,7 +149,7 @@ export async function findTreatmentRow(
 }
 
 export async function findTreatmentRowById(
-  db: TenantDb,
+  db: TenantDbOrTx,
   packageTreatmentId: string,
 ): Promise<PackageTreatment | undefined> {
   const [row] = await db
@@ -261,7 +267,7 @@ export function listAvailable(
     .orderBy(desc(packages.purchaseDate));
 }
 
-export async function findRaw(db: TenantDb, id: string): Promise<Package | undefined> {
+export async function findRaw(db: TenantDbOrTx, id: string): Promise<Package | undefined> {
   const [row] = await db.select().from(packages).where(eq(packages.id, id)).limit(1);
   return row;
 }
@@ -278,13 +284,13 @@ export async function findPayment(
   return row;
 }
 
-export async function create(db: TenantDb, data: NewPackage): Promise<Package> {
+export async function create(db: TenantDbOrTx, data: NewPackage): Promise<Package> {
   const [row] = await db.insert(packages).values(data).returning();
   return row!;
 }
 
 export async function createPackageTreatmentsWithCount(
-  db: TenantDb,
+  db: TenantDbOrTx,
   packageId: string,
   items: { treatmentId: string; sessionsCount: number }[],
 ): Promise<void> {
@@ -303,7 +309,7 @@ export async function createPackageTreatments(
     .values(treatmentIds.map((treatmentId) => ({ packageId, treatmentId, sessionsCount: 1 })));
 }
 
-export async function createPackagePayment(db: TenantDb, data: NewPackagePayment): Promise<PackagePayment> {
+export async function createPackagePayment(db: TenantDbOrTx, data: NewPackagePayment): Promise<PackagePayment> {
   const [row] = await db.insert(packagePayments).values(data).returning();
   return row!;
 }
@@ -344,7 +350,7 @@ export async function countActiveTreatments(db: TenantDb, ids: string[]): Promis
   return row?.n ?? 0;
 }
 
-export async function getTreatmentName(db: TenantDb, id: string): Promise<string | undefined> {
+export async function getTreatmentName(db: TenantDbOrTx, id: string): Promise<string | undefined> {
   const [row] = await db
     .select({ name: treatments.name })
     .from(treatments)
@@ -438,7 +444,7 @@ export async function remove(db: TenantDb, id: string): Promise<void> {
 // Increments sessionsUsed for a specific treatment row and recomputes the
 // package-level usedSessions from the sum of all treatment rows.
 export async function consumeSession(
-  db: TenantDb,
+  db: TenantDbOrTx,
   packageId: string,
   treatmentId: string,
 ): Promise<Package | undefined> {
@@ -473,7 +479,7 @@ export async function consumeSession(
 // Decrements sessionsUsed for a specific treatment row and recomputes the
 // package-level usedSessions. Reactivates the package if it was completed.
 export async function releaseSession(
-  db: TenantDb,
+  db: TenantDbOrTx,
   packageId: string,
   treatmentId: string,
 ): Promise<Package | undefined> {

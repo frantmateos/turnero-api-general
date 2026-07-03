@@ -1,4 +1,5 @@
 import { toMoney } from '../../lib/money.js';
+import { resolveRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import * as repo from './repository.js';
 
@@ -7,7 +8,12 @@ interface Range {
   to?: string;
 }
 
-export async function revenue(db: TenantDb, range: Range) {
+// Sin rango, los reportes agregarían la historia completa del tenant (y
+// /revenue devolvería una fila por día desde el alta): default últimos 90 días.
+const REPORT_RANGE = { defaultDays: 90, maxDays: 366 } as const;
+
+export async function revenue(db: TenantDb, rawRange: Range) {
+  const range = resolveRange(rawRange, REPORT_RANGE);
   const [apptPayments, salesRows] = await Promise.all([
     repo.appointmentPaymentsPerDay(db, range),
     repo.salesPerDay(db, range),
@@ -32,17 +38,21 @@ export async function revenue(db: TenantDb, range: Range) {
     }));
 }
 
-export async function treatmentRanking(db: TenantDb, range: Range) {
-  const rows = await repo.treatmentRanking(db, range);
+export async function treatmentRanking(db: TenantDb, rawRange: Range) {
+  const rows = await repo.treatmentRanking(db, resolveRange(rawRange, REPORT_RANGE));
   return rows.map((r) => ({ ...r, totalAmount: toMoney(Number(r.totalAmount)) }));
 }
 
-export async function employeeRanking(db: TenantDb, range: Range) {
-  const rows = await repo.employeeRanking(db, range);
+export async function employeeRanking(db: TenantDb, rawRange: Range) {
+  const rows = await repo.employeeRanking(db, resolveRange(rawRange, REPORT_RANGE));
   return rows.map((r) => ({ ...r, totalAmount: toMoney(Number(r.totalAmount)) }));
 }
 
-export async function frequentClients(db: TenantDb, range: Range) {
-  const rows = await repo.frequentClients(db, range);
+export async function frequentClients(db: TenantDb, rawRange: Range) {
+  const rows = await repo.frequentClients(db, resolveRange(rawRange, REPORT_RANGE));
   return rows.map((r) => ({ ...r, clientId: r.clientId ?? '' }));
+}
+
+export async function pendingCounts(db: TenantDb) {
+  return { pendingClients: await repo.pendingCounts(db) };
 }

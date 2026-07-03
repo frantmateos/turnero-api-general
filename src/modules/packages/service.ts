@@ -2,7 +2,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
-import type { TenantDb } from '../../db/index.js';
+import type { TenantDb, TenantDbOrTx } from '../../db/index.js';
 import {
   appointments,
   packages,
@@ -19,6 +19,7 @@ import type { PackageBase } from './repository.js';
 import type { CreatePackageBody, UpdatePackageBody, RegisterPaymentBody } from './schema.js';
 
 export interface PackageFull extends PackageBase {
+  totalAmountPaid: string;
   remainingSessions: number;
   amountPending: string;
   isPaid: boolean;
@@ -45,8 +46,7 @@ async function assemble(db: TenantDb, bases: PackageBase[]): Promise<PackageFull
 
   return bases.map((p) => {
     const pkgPayments = payments.filter((pay) => pay.packageId === p.id);
-    // Compute totalAmountPaid from actual payment rows — the SQL subquery in
-    // packageSelection has a table-alias correlation bug with Drizzle.
+    // totalAmountPaid sale de las filas de pagos ya cargadas en el Promise.all.
     const totalAmountPaidNum = pkgPayments.reduce(
       (sum, pay) => sum + parseFloat(pay.amount as string),
       0,
@@ -197,28 +197,33 @@ export async function create(
   }
 
   const isCompleted = initialUsedSessions >= totalSessions;
-  const created = await repo.create(db, {
-    clientId: data.clientId,
-    name,
-    totalSessions,
-    usedSessions: initialUsedSessions,
-    active: !isCompleted,
-    status: isCompleted ? 'completed' : 'active',
-    totalPrice,
-    paymentMode: data.paymentMode,
-    notes: data.notes ?? null,
-  });
-
-  await repo.createPackageTreatmentsWithCount(db, created.id, treatmentItems);
-
-  if (data.paymentMode === 'full_payment' && data.paymentMethod) {
-    await repo.createPackagePayment(db, {
-      packageId: created.id,
-      amount: totalPrice,
-      method: data.paymentMethod,
-      registeredBy: userId ?? null,
+  // Una sola transacción: un paquete sin tratamientos (o full_payment sin su
+  // pago) por un crash a mitad de camino corrompería datos.
+  const created = await db.transaction(async (tx) => {
+    const pkg = await repo.create(tx, {
+      clientId: data.clientId,
+      name,
+      totalSessions,
+      usedSessions: initialUsedSessions,
+      active: !isCompleted,
+      status: isCompleted ? 'completed' : 'active',
+      totalPrice,
+      paymentMode: data.paymentMode,
+      notes: data.notes ?? null,
     });
-  }
+
+    await repo.createPackageTreatmentsWithCount(tx, pkg.id, treatmentItems);
+
+    if (data.paymentMode === 'full_payment' && data.paymentMethod) {
+      await repo.createPackagePayment(tx, {
+        packageId: pkg.id,
+        amount: totalPrice,
+        method: data.paymentMethod,
+        registeredBy: userId ?? null,
+      });
+    }
+    return pkg;
+  });
 
   log.info(
     {
@@ -407,80 +412,91 @@ export async function linkAppointmentToPackage(
   packageId: string,
   packageTreatmentId: string,
 ): Promise<{ alerts: string[]; packageCompleted: boolean }> {
-  const [pkg, treatmentRow] = await Promise.all([
-    repo.findRaw(db, packageId),
-    repo.findTreatmentRowById(db, packageTreatmentId),
-  ]);
-  if (!pkg || pkg.deletedAt) throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
-  if (pkg.status === 'cancelled') throw Errors.conflict('El paquete está cancelado', 'PACKAGE_CANCELLED');
-  if (!treatmentRow) throw Errors.notFound('Tratamiento del paquete no encontrado', 'PACKAGE_TREATMENT_NOT_FOUND');
-  if (treatmentRow.packageId !== packageId) throw Errors.badRequest('El tratamiento no pertenece a este paquete', 'PACKAGE_TREATMENT_MISMATCH');
+  // Una sola transacción (como changeAppointmentPackage): release + consume +
+  // update del turno son atómicos; un crash intermedio no corrompe contadores.
+  return db.transaction(async (tx) => {
+    const [pkg, treatmentRow] = await Promise.all([
+      repo.findRaw(tx, packageId),
+      repo.findTreatmentRowById(tx, packageTreatmentId),
+    ]);
+    if (!pkg || pkg.deletedAt) throw Errors.notFound('Paquete no encontrado', 'PACKAGE_NOT_FOUND');
+    if (pkg.status === 'cancelled') throw Errors.conflict('El paquete está cancelado', 'PACKAGE_CANCELLED');
+    if (!treatmentRow) throw Errors.notFound('Tratamiento del paquete no encontrado', 'PACKAGE_TREATMENT_NOT_FOUND');
+    if (treatmentRow.packageId !== packageId) throw Errors.badRequest('El tratamiento no pertenece a este paquete', 'PACKAGE_TREATMENT_MISMATCH');
 
-  const [appointment] = await db.select().from(appointments).where(eq(appointments.id, appointmentId)).limit(1);
-  if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
-  if (appointment.treatmentId !== treatmentRow.treatmentId) {
-    throw Errors.badRequest(
-      'El tratamiento del turno no coincide con el del paquete',
-      'TREATMENT_MISMATCH',
-    );
-  }
-  if (treatmentRow.sessionsUsed >= treatmentRow.sessionsCount) {
-    throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
-  }
-
-  // If re-linking from a previous package, release the old session first
-  if (appointment.packageId && appointment.packageTreatmentId) {
-    const oldTreatmentRow = await repo.findTreatmentRowById(db, appointment.packageTreatmentId);
-    if (oldTreatmentRow) {
-      await repo.releaseSession(db, appointment.packageId, oldTreatmentRow.treatmentId);
+    const [appointment] = await tx.select().from(appointments).where(eq(appointments.id, appointmentId)).limit(1);
+    if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+    if (appointment.treatmentId !== treatmentRow.treatmentId) {
+      throw Errors.badRequest(
+        'El tratamiento del turno no coincide con el del paquete',
+        'TREATMENT_MISMATCH',
+      );
     }
-  }
+    if (treatmentRow.sessionsUsed >= treatmentRow.sessionsCount) {
+      throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
+    }
 
-  const updatedPkg = await repo.consumeSession(db, packageId, treatmentRow.treatmentId);
-  await db
-    .update(appointments)
-    .set({ packageId, packageTreatmentId })
-    .where(eq(appointments.id, appointmentId));
+    // If re-linking from a previous package, release the old session first
+    if (appointment.packageId && appointment.packageTreatmentId) {
+      const oldTreatmentRow = await repo.findTreatmentRowById(tx, appointment.packageTreatmentId);
+      if (oldTreatmentRow) {
+        await repo.releaseSession(tx, appointment.packageId, oldTreatmentRow.treatmentId);
+      }
+    }
 
-  const sessionsRemaining = treatmentRow.sessionsCount - treatmentRow.sessionsUsed - 1;
-  const alerts: string[] = [];
-  const pkgCompleted = !updatedPkg?.active;
+    const updatedPkg = await repo.consumeSession(tx, packageId, treatmentRow.treatmentId);
+    if (!updatedPkg) {
+      // Carrera: otro request consumió la última sesión entre la validación y
+      // el consume. El rollback devuelve también la sesión liberada arriba.
+      throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
+    }
+    await tx
+      .update(appointments)
+      .set({ packageId, packageTreatmentId })
+      .where(eq(appointments.id, appointmentId));
 
-  if (pkgCompleted) {
-    alerts.push('¡Paquete completado! Se usaron todas las sesiones.');
-  } else if (sessionsRemaining === 0) {
-    alerts.push(`Última sesión de ${await repo.getTreatmentName(db, treatmentRow.treatmentId) ?? 'tratamiento'} del paquete`);
-  } else if (sessionsRemaining === 1) {
-    alerts.push(`Próxima sesión será la última de ${await repo.getTreatmentName(db, treatmentRow.treatmentId) ?? 'tratamiento'}`);
-  }
+    const sessionsRemaining = treatmentRow.sessionsCount - treatmentRow.sessionsUsed - 1;
+    const alerts: string[] = [];
+    const pkgCompleted = !updatedPkg.active;
 
-  return { alerts, packageCompleted: pkgCompleted };
+    if (pkgCompleted) {
+      alerts.push('¡Paquete completado! Se usaron todas las sesiones.');
+    } else if (sessionsRemaining === 0) {
+      alerts.push(`Última sesión de ${await repo.getTreatmentName(tx, treatmentRow.treatmentId) ?? 'tratamiento'} del paquete`);
+    } else if (sessionsRemaining === 1) {
+      alerts.push(`Próxima sesión será la última de ${await repo.getTreatmentName(tx, treatmentRow.treatmentId) ?? 'tratamiento'}`);
+    }
+
+    return { alerts, packageCompleted: pkgCompleted };
+  });
 }
 
 export async function unlinkAppointmentFromPackage(db: TenantDb, appointmentId: string): Promise<void> {
-  const [appointment] = await db
-    .select()
-    .from(appointments)
-    .where(eq(appointments.id, appointmentId))
-    .limit(1);
-  if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
-  if (!appointment.packageId) return;
+  await db.transaction(async (tx) => {
+    const [appointment] = await tx
+      .select()
+      .from(appointments)
+      .where(eq(appointments.id, appointmentId))
+      .limit(1);
+    if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+    if (!appointment.packageId) return;
 
-  if (appointment.packageTreatmentId) {
-    const treatmentRow = await repo.findTreatmentRowById(db, appointment.packageTreatmentId);
-    if (treatmentRow) {
-      await repo.releaseSession(db, appointment.packageId, treatmentRow.treatmentId);
+    if (appointment.packageTreatmentId) {
+      const treatmentRow = await repo.findTreatmentRowById(tx, appointment.packageTreatmentId);
+      if (treatmentRow) {
+        await repo.releaseSession(tx, appointment.packageId, treatmentRow.treatmentId);
+      }
     }
-  }
 
-  await db
-    .update(appointments)
-    .set({ packageId: null, packageTreatmentId: null })
-    .where(eq(appointments.id, appointmentId));
+    await tx
+      .update(appointments)
+      .set({ packageId: null, packageTreatmentId: null })
+      .where(eq(appointments.id, appointmentId));
+  });
 }
 
 export async function use(
-  db: TenantDb,
+  db: TenantDbOrTx,
   packageId: string,
   treatmentId: string,
 ): Promise<{ pkg: Package; completed: boolean }> {
@@ -499,7 +515,7 @@ export async function useWithDetails(db: TenantDb, packageId: string, treatmentI
   return { package: pkg!, completed };
 }
 
-export async function release(db: TenantDb, packageId: string, treatmentId: string): Promise<void> {
+export async function release(db: TenantDbOrTx, packageId: string, treatmentId: string): Promise<void> {
   await repo.releaseSession(db, packageId, treatmentId);
 }
 

@@ -68,9 +68,16 @@ export const TENANT_INDEXES: { name: string; target: string }[] = [
   { name: 'idx_package_treatments_package_id', target: 'package_treatments (package_id)' },
   { name: 'idx_appointments_package_id', target: 'appointments (package_id)' },
   { name: 'idx_cash_expenses_cash_register_id', target: 'cash_expenses (cash_register_id)' },
-  { name: 'idx_cash_registers_date', target: 'cash_registers (date)' },
   { name: 'idx_appointments_pending_payment', target: "appointments (payment_status) WHERE attendance = 'present'" },
   { name: 'idx_package_treatments_treatment_id', target: 'package_treatments (treatment_id)' },
+  // 0009_performance_indexes.sql (idx_cash_registers_date se eliminó ahí:
+  // redundante con el UNIQUE de cash_registers.date)
+  { name: 'idx_appointments_package_treatment_id', target: 'appointments (package_treatment_id) WHERE package_treatment_id IS NOT NULL' },
+  { name: 'idx_product_sales_pending', target: "product_sales (date) WHERE payment_status IN ('pending', 'partial')" },
+  { name: 'idx_clients_first_name_trgm', target: 'clients USING gin (first_name public.gin_trgm_ops)' },
+  { name: 'idx_clients_last_name_trgm', target: 'clients USING gin (last_name public.gin_trgm_ops)' },
+  { name: 'idx_clients_phone_trgm', target: 'clients USING gin (phone public.gin_trgm_ops)' },
+  { name: 'idx_clients_active_name', target: 'clients (last_name, first_name) WHERE deleted_at IS NULL' },
 ];
 
 export async function applyTenantSchemaDdl(schemaName: string): Promise<void> {

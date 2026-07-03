@@ -30,8 +30,19 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
   // Registered before any parameterized route to avoid collisions.
   r.get(
     '/sales/pending',
-    { preHandler: tenantGuard, schema: { response: { 200: PendingSalesResponse } } },
-    async (req) => ({ data: await service.pendingSales(requireTenantDb(req)) }),
+    {
+      preHandler: tenantGuard,
+      schema: {
+        querystring: Type.Object({ clientId: Type.Optional(Type.String({ format: 'uuid' })) }),
+        response: { 200: PendingSalesResponse },
+      },
+    },
+    async (req) => ({
+      data: await service.pendingSales(
+        requireTenantDb(req),
+        req.query.clientId ? { clientId: req.query.clientId } : undefined,
+      ),
+    }),
   );
 
   r.post(
