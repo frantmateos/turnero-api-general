@@ -1,6 +1,11 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
-import { authenticate } from '../../lib/auth.js';
+import {
+  authenticate,
+  clearRefreshCookie,
+  REFRESH_COOKIE,
+  setRefreshCookie,
+} from '../../lib/auth.js';
 import { AppError } from '../../lib/errors.js';
 import { issueRefresh } from '../../lib/token-store.js';
 import { ErrorResponse } from '../../lib/schemas.js';
@@ -19,16 +24,25 @@ import {
   ForgotPasswordResponse,
   LoginBody,
   LoginResponse,
-  LogoutBody,
   LogoutResponse,
   MeResponse,
-  RefreshBody,
   RefreshResponse,
   RegisterTenantBody,
   RegisterResponse,
   ResetPasswordBody,
   ResetPasswordResponse,
 } from './schema.js';
+
+// Fuente del refresh token: cookie httpOnly (flujo actual) con fallback al
+// body (clientes viejos con el token en localStorage, hasta que expiren).
+function refreshTokenFrom(req: FastifyRequest): string | undefined {
+  const fromCookie = req.cookies[REFRESH_COOKIE];
+  if (fromCookie) return fromCookie;
+  const body = req.body as { refreshToken?: unknown } | undefined;
+  return typeof body?.refreshToken === 'string' && body.refreshToken !== ''
+    ? body.refreshToken
+    : undefined;
+}
 
 function toPublic(user: User) {
   return {
@@ -70,8 +84,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const user = await login(req.body.email, req.body.password, req.log);
       const accessToken = await signAccess(reply, user);
-      const refreshToken = issueRefresh(user.id);
-      return { data: { accessToken, refreshToken, token: accessToken, user: toPublic(user) } };
+      setRefreshCookie(reply, await issueRefresh(user.id));
+      return { data: { accessToken, token: accessToken, user: toPublic(user) } };
     },
   );
 
@@ -84,8 +98,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const { user, tenantId } = await registerTenant(req.body, req.log);
       const accessToken = await signAccess(reply, user);
-      const refreshToken = issueRefresh(user.id);
-      return { data: { accessToken, refreshToken, token: accessToken, user: toPublic(user), tenantId } };
+      setRefreshCookie(reply, await issueRefresh(user.id));
+      return { data: { accessToken, token: accessToken, user: toPublic(user), tenantId } };
     },
   );
 
@@ -118,24 +132,36 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  // Sin body schema: el token llega por cookie httpOnly (o body legacy) y un
+  // POST sin body es válido.
   r.post(
     '/auth/refresh',
     {
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
-      schema: { body: RefreshBody, response: { 200: RefreshResponse, 401: ErrorResponse } },
+      schema: { response: { 200: RefreshResponse, 401: ErrorResponse } },
     },
     async (req, reply) => {
-      const { user, refreshToken } = await refreshSession(req.body.refreshToken);
+      const current = refreshTokenFrom(req);
+      if (!current) {
+        throw new AppError(401, 'INVALID_REFRESH', 'Refresh token inválido o expirado');
+      }
+      const { user, refreshToken } = await refreshSession(current);
       const accessToken = await signAccess(reply, user);
-      return { data: { accessToken, refreshToken } };
+      setRefreshCookie(reply, refreshToken);
+      return { data: { accessToken } };
     },
   );
 
   r.post(
     '/auth/logout',
-    { schema: { body: LogoutBody, response: { 200: LogoutResponse } } },
-    async (req) => {
-      logout(req.body.refreshToken);
+    {
+      config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+      schema: { response: { 200: LogoutResponse } },
+    },
+    async (req, reply) => {
+      const current = refreshTokenFrom(req);
+      if (current) await logout(current);
+      clearRefreshCookie(reply);
       return { data: { ok: true } };
     },
   );

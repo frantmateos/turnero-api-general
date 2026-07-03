@@ -1,10 +1,36 @@
 import bcrypt from 'bcrypt';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AppError } from './errors.js';
+import { isProd } from '../config/index.js';
 import { currentLocalDate, type TenantDb } from '../db/index.js';
 import { findUserById } from '../modules/auth/repository.js';
 
 const SALT_ROUNDS = 12;
+
+// El refresh token viaja en una cookie httpOnly en vez del body/localStorage:
+// un XSS no puede leerla. Path acotado a /api/v1/auth para que no acompañe al
+// resto de los requests. SameSite=Lax alcanza porque web y API comparten el
+// dominio raíz (turnos.* / schedule.*): son same-site.
+export const REFRESH_COOKIE = 'refresh_token';
+const REFRESH_COOKIE_TTL_S = 7 * 24 * 60 * 60; // debe cubrir el TTL del token (7 días)
+
+const refreshCookieOptions = {
+  path: '/api/v1/auth',
+  httpOnly: true,
+  secure: isProd,
+  sameSite: 'lax',
+} as const;
+
+export function setRefreshCookie(reply: FastifyReply, token: string): void {
+  void reply.setCookie(REFRESH_COOKIE, token, {
+    ...refreshCookieOptions,
+    maxAge: REFRESH_COOKIE_TTL_S,
+  });
+}
+
+export function clearRefreshCookie(reply: FastifyReply): void {
+  void reply.clearCookie(REFRESH_COOKIE, refreshCookieOptions);
+}
 
 export function hashPassword(plain: string): Promise<string> {
   return bcrypt.hash(plain, SALT_ROUNDS);

@@ -2,13 +2,18 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
+import { resolveRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
 import * as repo from './repository.js';
 import type { CreateSaleBody, ListSalesQuery, RecordSalePaymentBody } from './schema.js';
 
 export function list(db: TenantDb, query: Static<typeof ListSalesQuery>) {
-  return repo.list(db, query);
+  // Sin filtros el listado devolvería toda la historia de ventas: default
+  // últimos 30 días. `date` puntual se respeta tal cual.
+  if (query.date) return repo.list(db, { date: query.date });
+  const range = resolveRange(query, { defaultDays: 30, maxDays: 366 });
+  return repo.list(db, range);
 }
 
 export async function create(
@@ -110,6 +115,30 @@ export async function recordPayment(
 
   const updated = await repo.findById(db, id);
   return updated!;
+}
+
+export async function deleteSale(
+  db: TenantDb,
+  saleId: string,
+  role: string,
+  localDate: string,
+  log: FastifyBaseLogger,
+): Promise<void> {
+  if (role !== 'owner' && role !== 'admin') {
+    throw Errors.forbidden('Solo owner o admin pueden anular ventas', 'INSUFFICIENT_ROLE');
+  }
+
+  const [, sale] = await Promise.all([
+    ensureCashRegisterOpenToday(db, localDate),
+    repo.findSaleForDelete(db, saleId),
+  ]);
+  if (!sale) throw Errors.notFound('Venta no encontrada', 'SALE_NOT_FOUND');
+
+  const deleted = await repo.deleteSaleAtomic(db, { saleId, localDate });
+  if (!deleted) {
+    throw Errors.conflict('La venta no pertenece a la caja de hoy', 'CASH_REGISTER_NOT_OPEN');
+  }
+  log.info({ saleId, productId: sale.productId, quantity: sale.quantity }, 'Venta anulada');
 }
 
 export function pendingSales(db: TenantDb, opts?: { clientId?: string }) {

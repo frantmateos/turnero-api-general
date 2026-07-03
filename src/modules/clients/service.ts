@@ -6,8 +6,15 @@ import * as repo from './repository.js';
 import * as packagesService from '../packages/service.js';
 import type { CreateClientBody, UpdateClientBody } from './schema.js';
 
-export function list(db: TenantDb, q?: string): Promise<Client[]> {
-  return repo.search(db, q);
+export function list(
+  db: TenantDb,
+  query: { q?: string; limit?: number; offset?: number },
+): Promise<repo.ClientPage> {
+  return repo.search(db, query.q, query.limit ?? 50, query.offset ?? 0);
+}
+
+export function inactiveStats(db: TenantDb, inactiveSince: string) {
+  return repo.inactiveStats(db, inactiveSince);
 }
 
 export function create(db: TenantDb, data: Static<typeof CreateClientBody>): Promise<Client> {
@@ -35,10 +42,11 @@ export async function profile(db: TenantDb, id: string) {
     throw Errors.notFound('Cliente no encontrado', 'CLIENT_NOT_FOUND');
   }
 
-  const [pkgs, appointments, sales] = await Promise.all([
+  const [pkgs, appointments, sales, pendingBalance] = await Promise.all([
     packagesService.listByClient(db, id),
     repo.recentAppointments(db, id, 20),
     repo.recentSales(db, id, 10),
+    repo.pendingBalance(db, id),
   ]);
 
   return {
@@ -47,5 +55,6 @@ export async function profile(db: TenantDb, id: string) {
     historicPackages: pkgs.filter((p) => !p.active),
     recentAppointments: appointments,
     recentSales: sales,
+    pendingBalance,
   };
 }

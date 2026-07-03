@@ -62,6 +62,9 @@ export const CashMovement = Type.Object({
   amount: Money,
   paymentMethod: Type.String(),
   appointmentId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
+  saleId: Type.Optional(Nullable(Type.String({ format: 'uuid' }))),
+  quantity: Type.Optional(Nullable(Type.Integer())),
+  trackStock: Type.Optional(Nullable(Type.Boolean())),
   outflowType: Type.Optional(Nullable(ExpenseType)),
 });
 

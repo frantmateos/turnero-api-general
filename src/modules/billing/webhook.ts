@@ -84,9 +84,23 @@ function parseSignature(header: string | undefined): { ts: string; v1: string } 
   return { ts: parts.ts, v1: parts.v1 };
 }
 
+// Ventana de frescura del ts firmado. MP re-firma cada reintento con un ts
+// nuevo, así que rechazar eventos viejos no rompe reintentos legítimos; sí
+// impide reproducir una notificación capturada para retroceder estado.
+const SIGNATURE_MAX_AGE_MS = 5 * 60 * 1000;
+
+// El ts de x-signature puede venir en segundos o milisegundos según el emisor;
+// normalizamos a ms (>1e12 ⇒ ya está en ms).
+function isFreshTimestamp(ts: string): boolean {
+  const num = Number(ts);
+  if (!Number.isFinite(num)) return false;
+  const tsMs = num > 1e12 ? num : num * 1000;
+  return Math.abs(Date.now() - tsMs) <= SIGNATURE_MAX_AGE_MS;
+}
+
 // Verifica la firma del webhook según el esquema de MercadoPago:
 // manifest = `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`
-// HMAC-SHA256(manifest, secret) === v1.
+// HMAC-SHA256(manifest, secret) === v1, y ts dentro de la ventana de frescura.
 // Devuelve true si la firma es válida o si en dev no hay secret configurado.
 function isValidSignature(
   req: FastifyRequest,
@@ -113,7 +127,13 @@ function isValidSignature(
   const expectedBuf = Buffer.from(expected);
   const receivedBuf = Buffer.from(sig.v1);
   if (expectedBuf.length !== receivedBuf.length) return false;
-  return nodeCrypto.timingSafeEqual(expectedBuf, receivedBuf);
+  if (!nodeCrypto.timingSafeEqual(expectedBuf, receivedBuf)) return false;
+
+  if (!isFreshTimestamp(sig.ts)) {
+    log.warn({ ts: sig.ts }, 'Firma válida pero ts fuera de ventana: posible replay');
+    return false;
+  }
+  return true;
 }
 
 async function applyTenantPatch(
@@ -174,10 +194,10 @@ async function resolveRecurringPaymentPatch(
   if (!patch) return null; // estado de pago no terminal: sin cambios
 
   // En el flujo redirect nunca vemos la tarjeta: la recuperamos del pago
-  // confirmado para mostrarle al cliente con qué tarjeta se cobra. Best-effort:
-  // jamás bloquea ni rompe la actualización de estado.
+  // confirmado para mostrarle al cliente con qué tarjeta se cobra. Fire-and-
+  // forget: implica otra llamada a MP y no debe demorar el patch de estado.
   if (ap.payment?.status === 'approved' && ap.payment.id != null) {
-    await persistCardFromPayment(tenant.id, ap.payment.id, log);
+    void persistCardFromPayment(tenant.id, ap.payment.id, log);
   }
 
   return { tenantId: tenant.id, patch };
@@ -213,8 +233,8 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
     const dataId = query['data.id'] ?? body.data?.id;
 
     if (!isValidSignature(req, dataId, log)) {
-      log.warn('Firma inválida o ausente: evento ignorado');
-      return reply.status(200).send({ received: true });
+      log.warn('Firma inválida, ausente o vencida: evento rechazado');
+      return reply.status(401).send({ received: false });
     }
 
     if (!dataId) {
@@ -241,10 +261,12 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
     }
     return reply.status(200).send({ received: true });
   } catch (err) {
-    // Siempre 200 para que MP no reintente indefinidamente; logueamos el error.
+    // 500 para que MP reintente: un fallo transitorio (API de MP caída, DB)
+    // no debe perder el evento — un `cancelled` perdido dejaría al tenant
+    // activo para siempre. Los patches son idempotentes, reintentar es seguro.
     const body = (req.body ?? {}) as WebhookBody;
-    log.error({ err, type: body.type }, 'Error procesando webhook');
-    return reply.status(200).send({ received: true });
+    log.error({ err, type: body.type }, 'Error procesando webhook: MP reintentará');
+    return reply.status(500).send({ received: false });
   }
 }
 

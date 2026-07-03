@@ -2,6 +2,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
+import { resolveRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
 import { use as usePackage, release as releasePackage } from '../packages/service.js';
@@ -23,7 +24,11 @@ async function getByIdFull(db: TenantDb, id: string) {
 }
 
 export async function list(db: TenantDb, query: Static<typeof ListAppointmentsQuery>) {
-  return repo.list(db, query);
+  // Sin filtros el listado devolvería la historia completa: default = hoy.
+  // maxDays 366: reportes consume rangos de hasta un año de este endpoint.
+  if (query.date) return repo.list(db, { date: query.date });
+  const range = resolveRange(query, { defaultDays: 1, maxDays: 366 });
+  return repo.list(db, range);
 }
 
 export async function getById(db: TenantDb, id: string) {
@@ -160,19 +165,24 @@ export async function updateAttendance(
     );
   }
 
-  if (attendance === 'present' && existing.attendance !== 'present' && existing.packageId) {
-    try {
-      await usePackage(db, existing.packageId, existing.treatmentId);
-    } catch {
-      // Package exhausted: mark present anyway without blocking
+  // Consumo/liberación de sesión y asistencia en una sola transacción: un
+  // crash intermedio no puede dejar la sesión consumida sin marcar presente.
+  await db.transaction(async (tx) => {
+    if (attendance === 'present' && existing.attendance !== 'present' && existing.packageId) {
+      try {
+        await usePackage(tx, existing.packageId, existing.treatmentId);
+      } catch {
+        // Package exhausted: mark present anyway without blocking.
+        // consumeSession corre como SAVEPOINT, el fallo no invalida la tx.
+      }
     }
-  }
 
-  if (attendance === 'absent' && existing.attendance === 'present' && existing.packageId) {
-    await releasePackage(db, existing.packageId, existing.treatmentId);
-  }
+    if (attendance === 'absent' && existing.attendance === 'present' && existing.packageId) {
+      await releasePackage(tx, existing.packageId, existing.treatmentId);
+    }
 
-  await repo.setAttendance(db, id, attendance);
+    await repo.setAttendance(tx, id, attendance);
+  });
   return getByIdFull(db, id);
 }
 
@@ -214,22 +224,54 @@ export async function recordPayment(
   return getByIdFull(db, id);
 }
 
-export async function deleteAppointment(db: TenantDb, id: string): Promise<void> {
-  const row = await repo.remove(db, id);
-  if (!row) {
-    const existing = await repo.findRaw(db, id);
-    if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
-    throw Errors.conflict(
-      'No se puede eliminar un turno con cobro registrado',
-      'APPOINTMENT_NOT_DELETABLE',
-    );
+export async function deletePayment(
+  db: TenantDb,
+  appointmentId: string,
+  paymentId: string,
+  role: string,
+  localDate: string,
+  log: FastifyBaseLogger,
+) {
+  if (role !== 'owner' && role !== 'admin') {
+    throw Errors.forbidden('Solo owner o admin pueden eliminar cobros', 'INSUFFICIENT_ROLE');
   }
 
-  // Mirror of updateAttendance: marking "present" consumed a package session,
-  // so deleting a present appointment must give it back.
-  if (row.attendance === 'present' && row.packageId) {
-    await releasePackage(db, row.packageId, row.treatmentId);
+  const [, payment] = await Promise.all([
+    ensureCashRegisterOpenToday(db, localDate),
+    repo.findPaymentById(db, paymentId),
+  ]);
+  if (!payment || payment.appointmentId !== appointmentId) {
+    throw Errors.notFound('Pago no encontrado', 'PAYMENT_NOT_FOUND');
   }
+
+  const updated = await repo.deletePaymentAtomic(db, { appointmentId, paymentId, localDate });
+  if (!updated) {
+    throw Errors.conflict('El pago no pertenece a la caja de hoy', 'CASH_REGISTER_NOT_OPEN');
+  }
+  log.info({ appointmentId, paymentId, amount: Number(payment.amount) }, 'Cobro de turno eliminado');
+
+  return getByIdFull(db, appointmentId);
+}
+
+export async function deleteAppointment(db: TenantDb, id: string): Promise<void> {
+  // Delete + devolución de sesión en una sola transacción.
+  await db.transaction(async (tx) => {
+    const row = await repo.remove(tx, id);
+    if (!row) {
+      const existing = await repo.findRaw(tx, id);
+      if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+      throw Errors.conflict(
+        'No se puede eliminar un turno con cobro registrado',
+        'APPOINTMENT_NOT_DELETABLE',
+      );
+    }
+
+    // Mirror of updateAttendance: marking "present" consumed a package session,
+    // so deleting a present appointment must give it back.
+    if (row.attendance === 'present' && row.packageId) {
+      await releasePackage(tx, row.packageId, row.treatmentId);
+    }
+  });
 }
 
 export async function pendingPayments(db: TenantDb, clientId?: string) {

@@ -17,12 +17,6 @@ async function ensureMigrationsTable(schemaName: string): Promise<void> {
   `);
 }
 
-async function getAppliedMigrations(schemaName: string): Promise<Set<string>> {
-  const { client } = getTenantPool(schemaName);
-  const rows = await client<{ filename: string }[]>`SELECT filename FROM _migrations ORDER BY filename`;
-  return new Set(rows.map((r) => r.filename));
-}
-
 async function getMigrationFiles(): Promise<string[]> {
   const files = await readdir(MIGRATIONS_DIR);
   return files.filter((f) => f.endsWith('.sql')).sort();
@@ -32,18 +26,25 @@ export async function runTenantMigrations(schemaName: string): Promise<void> {
   const { client } = getTenantPool(schemaName);
 
   await ensureMigrationsTable(schemaName);
-  const applied = await getAppliedMigrations(schemaName);
-  const files = await getMigrationFiles();
-  const pending = files.filter((f) => !applied.has(f));
 
-  if (pending.length === 0) return;
+  // Una sola transacción para todo lo pendiente: un crash a mitad de camino no
+  // deja el schema a medio migrar. El advisory lock (transaccional, por schema)
+  // evita que dos instancias/deploys migren el mismo schema en simultáneo.
+  await client.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${schemaName}))`;
 
-  for (const filename of pending) {
-    const content = await readFile(path.join(MIGRATIONS_DIR, filename), 'utf-8');
-    await client.unsafe(content);
-    await client`INSERT INTO _migrations (filename) VALUES (${filename})`;
-    console.log(`[tenant:${schemaName}] applied ${filename}`);
-  }
+    const rows = await tx<{ filename: string }[]>`SELECT filename FROM _migrations`;
+    const applied = new Set(rows.map((r) => r.filename));
+    const files = await getMigrationFiles();
+    const pending = files.filter((f) => !applied.has(f));
+
+    for (const filename of pending) {
+      const content = await readFile(path.join(MIGRATIONS_DIR, filename), 'utf-8');
+      await tx.unsafe(content);
+      await tx`INSERT INTO _migrations (filename) VALUES (${filename})`;
+      console.log(`[tenant:${schemaName}] applied ${filename}`);
+    }
+  });
 }
 
 async function runAllTenantMigrations(): Promise<void> {
@@ -59,9 +60,16 @@ async function runAllTenantMigrations(): Promise<void> {
 
   console.log(`Running tenant migrations for ${allTenants.length} tenant(s)...`);
 
-  const results = await Promise.allSettled(
-    allTenants.map((t) => runTenantMigrations(t.schemaName)),
-  );
+  // En tandas: migrar todos los schemas a la vez abriría un pool por tenant en
+  // simultáneo y agotaría max_connections de Postgres en el deploy.
+  const CONCURRENCY = 8;
+  const results: PromiseSettledResult<void>[] = [];
+  for (let i = 0; i < allTenants.length; i += CONCURRENCY) {
+    const batch = allTenants.slice(i, i + CONCURRENCY);
+    results.push(
+      ...(await Promise.allSettled(batch.map((t) => runTenantMigrations(t.schemaName)))),
+    );
+  }
 
   const failures = results
     .map((r, i) => ({ result: r, tenant: allTenants[i]! }))

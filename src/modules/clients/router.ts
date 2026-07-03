@@ -8,6 +8,8 @@ import {
   ClientListResponse,
   ClientProfileResponse,
   ClientResponse,
+  ClientStatsQuery,
+  ClientStatsResponse,
   CreateClientBody,
   ListClientsQuery,
   UpdateClientBody,
@@ -23,7 +25,18 @@ export async function clientsRoutes(app: FastifyInstance): Promise<void> {
       preHandler: tenantGuard,
       schema: { querystring: ListClientsQuery, response: { 200: ClientListResponse } },
     },
-    async (req) => ({ data: await service.list(requireTenantDb(req), req.query.q) }),
+    async (req) => ({ data: await service.list(requireTenantDb(req), req.query) }),
+  );
+
+  r.get(
+    '/clients/stats',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: ClientStatsQuery, response: { 200: ClientStatsResponse } },
+    },
+    async (req) => ({
+      data: await service.inactiveStats(requireTenantDb(req), req.query.inactiveSince),
+    }),
   );
 
   r.post(

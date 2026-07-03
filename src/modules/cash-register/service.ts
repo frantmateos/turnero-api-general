@@ -46,6 +46,9 @@ interface Movement {
   amount: string;
   paymentMethod: string;
   appointmentId: string | null;
+  saleId: string | null;
+  quantity: number | null;
+  trackStock: boolean | null;
   outflowType: ExpenseType | null;
 }
 
@@ -138,6 +141,9 @@ function buildFeed(
       amount: r.amount,
       paymentMethod: r.paymentMethod,
       appointmentId: r.appointmentId,
+      saleId: null,
+      quantity: null,
+      trackStock: null,
       outflowType: null,
     })),
     ...saleRows.map((r) => ({
@@ -151,6 +157,9 @@ function buildFeed(
       amount: r.amount,
       paymentMethod: r.paymentMethod,
       appointmentId: null,
+      saleId: r.saleId,
+      quantity: r.quantity,
+      trackStock: r.trackStock,
       outflowType: null,
     })),
     ...pkgRows.map((r) => ({
@@ -163,6 +172,9 @@ function buildFeed(
       amount: r.amount,
       paymentMethod: r.paymentMethod,
       appointmentId: null,
+      saleId: null,
+      quantity: null,
+      trackStock: null,
       outflowType: null,
     })),
     ...expenseRows.map((r) => ({
@@ -175,6 +187,9 @@ function buildFeed(
       amount: r.amount,
       paymentMethod: 'cash',
       appointmentId: null,
+      saleId: null,
+      quantity: null,
+      trackStock: null,
       outflowType: r.type as ExpenseType,
     })),
   ];

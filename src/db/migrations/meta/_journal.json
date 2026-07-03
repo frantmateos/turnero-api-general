@@ -36,6 +36,20 @@
       "when": 1782766558874,
       "tag": "0004_silent_lady_bullseye",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1783044785906,
+      "tag": "0005_previous_dracula",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1783048378305,
+      "tag": "0006_high_rocket_racer",
+      "breakpoints": true
     }
   ]
 }

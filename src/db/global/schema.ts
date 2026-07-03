@@ -36,7 +36,12 @@ export const users = pgTable('users', {
   passwordResetToken: text('password_reset_token'),
   passwordResetExpiresAt: timestamptz('password_reset_expires_at'),
   googleId: text('google_id'),
-});
+}, (t) => [
+  // Lookups por token/id externo en login: sin índice son seq scans de una
+  // tabla que crece con el total de tenants.
+  index('idx_users_google_id').on(t.googleId),
+  index('idx_users_password_reset_token').on(t.passwordResetToken),
+]);
 
 // Método de pago no sensible asociado al tenant: solo datos que PCI permite
 // almacenar (marca, últimos 4 dígitos, vencimiento) para mostrarle al cliente
@@ -55,6 +60,27 @@ export const tenantPaymentMethods = pgTable('tenant_payment_method', {
   updatedAt: timestamptz('updated_at').defaultNow().notNull(),
 });
 
+// Refresh tokens de sesión. Se persiste solo el sha256 del token opaco (el
+// plano solo lo tiene el cliente). Las filas rotadas quedan con revoked_at en
+// vez de borrarse: si alguien presenta un token ya rotado (robo + reuso) se
+// detecta y se revoca toda la familia. family_id agrupa la cadena de rotaciones
+// de un mismo login.
+export const refreshTokens = pgTable('refresh_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').unique().notNull(),
+  familyId: uuid('family_id').notNull(),
+  expiresAt: timestamptz('expires_at').notNull(),
+  revokedAt: timestamptz('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_refresh_tokens_user_id').on(t.userId),
+  index('idx_refresh_tokens_family_id').on(t.familyId),
+]);
+
 export type Tenant = typeof tenants.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type TenantPaymentMethod = typeof tenantPaymentMethods.$inferSelect;
+export type RefreshToken = typeof refreshTokens.$inferSelect;

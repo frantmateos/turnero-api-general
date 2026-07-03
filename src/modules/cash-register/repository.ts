@@ -227,6 +227,8 @@ export function feedSales(db: TenantDb, date: string) {
       amount: salePayments.amount,
       paymentMethod: salePayments.method,
       quantity: productSales.quantity,
+      saleId: productSales.id,
+      trackStock: products.trackStock,
     })
     .from(salePayments)
     .innerJoin(productSales, eq(productSales.id, salePayments.saleId))

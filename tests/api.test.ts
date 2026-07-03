@@ -13,7 +13,6 @@ const PASSWORD = 'Test1234!';
 
 let app: FastifyInstance;
 let token: string;
-let refreshToken: string;
 let tenantId: string;
 let employeeId: string;
 let treatmentId: string;
@@ -63,7 +62,6 @@ beforeAll(async () => {
   expect(loginRes.statusCode).toBe(200);
   const d = loginRes.json().data;
   token = d.accessToken;
-  refreshToken = d.refreshToken;
 
   const emp = await authReq('POST', tenantUrl('/employees'), { firstName: 'Ana', lastName: 'Test' });
   employeeId = emp.json().data.id;
@@ -110,7 +108,7 @@ describe('Auth', () => {
     expect(res.json().code).toBe('INVALID_CREDENTIALS');
   });
 
-  it('login returns accessToken and refreshToken', async () => {
+  it('login returns accessToken and sets httpOnly refresh cookie', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -119,7 +117,12 @@ describe('Auth', () => {
     expect(res.statusCode).toBe(200);
     const d = res.json().data;
     expect(d.accessToken).toBeTypeOf('string');
-    expect(d.refreshToken).toBeTypeOf('string');
+    // El refresh token no viaja en el body: va en una cookie httpOnly.
+    expect(d.refreshToken).toBeUndefined();
+    const cookie = res.cookies.find((c) => c.name === 'refresh_token');
+    expect(cookie?.value).toBeTypeOf('string');
+    expect(cookie?.httpOnly).toBe(true);
+    expect(cookie?.path).toBe('/api/v1/auth');
   });
 
   it('register creates account and logs the user in', async () => {
@@ -187,51 +190,72 @@ describe('Multi-tenant security', () => {
 });
 
 describe('Session and tokens', () => {
+  function refreshCookieOf(res: { cookies: { name: string; value: string }[] }): string {
+    const cookie = res.cookies.find((c) => c.name === 'refresh_token');
+    expect(cookie).toBeDefined();
+    return cookie!.value;
+  }
+
   async function loginPair() {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
       payload: { email: OWNER_EMAIL, password: PASSWORD },
     });
-    return res.json().data as { accessToken: string; refreshToken: string };
+    const { accessToken } = res.json().data as { accessToken: string };
+    return { accessToken, refreshToken: refreshCookieOf(res) };
   }
 
-  it('refresh rotates token: old one stops working', async () => {
+  function refreshWithCookie(rt: string) {
+    return app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      headers: { cookie: `refresh_token=${rt}` },
+    });
+  }
+
+  it('refresh via cookie rotates token: old one stops working', async () => {
     const { refreshToken: rt } = await loginPair();
 
-    const first = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/refresh',
-      payload: { refreshToken: rt },
-    });
+    const first = await refreshWithCookie(rt);
     expect(first.statusCode).toBe(200);
     expect(first.json().data.accessToken).toBeTypeOf('string');
-    expect(first.json().data.refreshToken).not.toBe(rt);
+    const rotated = refreshCookieOf(first);
+    expect(rotated).not.toBe(rt);
 
-    const reuse = await app.inject({
+    const reuse = await refreshWithCookie(rt);
+    expect(reuse.statusCode).toBe(401);
+    expect(reuse.json().code).toBe('INVALID_REFRESH');
+
+    // Reusar un token ya rotado revoca la familia completa: el rotado también muere.
+    const familyDead = await refreshWithCookie(rotated);
+    expect(familyDead.statusCode).toBe(401);
+  });
+
+  it('refresh accepts legacy body fallback', async () => {
+    const { refreshToken: rt } = await loginPair();
+    const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/refresh',
       payload: { refreshToken: rt },
     });
-    expect(reuse.statusCode).toBe(401);
-    expect(reuse.json().code).toBe('INVALID_REFRESH');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.accessToken).toBeTypeOf('string');
   });
 
-  it('logout invalidates refresh token', async () => {
+  it('logout invalidates refresh token and clears the cookie', async () => {
     const { refreshToken: rt } = await loginPair();
 
     const out = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/logout',
-      payload: { refreshToken: rt },
+      headers: { cookie: `refresh_token=${rt}` },
     });
     expect(out.statusCode).toBe(200);
+    const cleared = out.cookies.find((c) => c.name === 'refresh_token');
+    expect(cleared?.value).toBe('');
 
-    const after = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/refresh',
-      payload: { refreshToken: rt },
-    });
+    const after = await refreshWithCookie(rt);
     expect(after.statusCode).toBe(401);
   });
 

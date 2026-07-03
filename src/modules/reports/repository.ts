@@ -97,3 +97,26 @@ export function frequentClients(db: TenantDb, range: Range) {
     .orderBy(desc(sql`count(*)`))
     .limit(10);
 }
+
+// Conteo de clientes con pagos pendientes (turnos + ventas) para el badge del
+// sidebar: una query liviana en vez de descargar las dos listas completas.
+// UNION dedup­lica: un cliente con turno y venta pendientes cuenta una vez;
+// los registros sin cliente cuentan individualmente.
+export async function pendingCounts(db: TenantDb): Promise<number> {
+  const rows = await db.execute<{ count: number }>(sql`
+    SELECT count(*)::int AS count FROM (
+      SELECT DISTINCT coalesce(a.client_id::text, 'a-' || a.id::text) AS k
+      FROM appointments a
+      WHERE a.attendance = 'present'
+        AND a.payment_status IN ('unpaid', 'partial')
+        AND a.package_id IS NULL
+        AND a.datetime >= now() - interval '12 months'
+      UNION
+      SELECT DISTINCT coalesce(s.client_id::text, 's-' || s.id::text) AS k
+      FROM product_sales s
+      WHERE s.payment_status IN ('pending', 'partial')
+        AND s.date >= now() - interval '12 months'
+    ) u
+  `);
+  return rows[0]?.count ?? 0;
+}

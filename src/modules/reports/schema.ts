@@ -50,3 +50,9 @@ export const FrequentClientsResponse = DataResponse(
     }),
   ),
 );
+
+export const PendingCountsResponse = DataResponse(
+  Type.Object({
+    pendingClients: Type.Integer(),
+  }),
+);

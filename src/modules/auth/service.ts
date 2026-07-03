@@ -10,7 +10,6 @@ import {
   applyTenantSchemaDdl,
 } from '../../lib/tenant-provisioning.js';
 import { revokeRefresh, rotateRefresh, revokeAllForUser } from '../../lib/token-store.js';
-import { eq } from 'drizzle-orm';
 import { db, sql } from '../../db/index.js';
 import { tenants, users, type User } from '../../db/global/schema.js';
 import {
@@ -20,6 +19,13 @@ import {
   updateUser,
 } from './repository.js';
 import type { RegisterTenantBody } from './schema.js';
+
+// El token de reset se guarda hasheado: si la DB se filtra (backup, dump de
+// logs, SQLi en otro lado), un token pendiente no permite tomar la cuenta.
+// El token plano solo viaja en el email.
+function hashResetToken(token: string): string {
+  return nodeCrypto.createHash('sha256').update(token).digest('hex');
+}
 
 export async function login(
   email: string,
@@ -68,7 +74,7 @@ export async function registerTenant(
     const passwordHash = await hashPassword(password);
 
     await db.transaction(async (tx) => {
-      await tx
+      const [tenant] = await tx
         .insert(tenants)
         .values({
           name: businessName,
@@ -77,13 +83,8 @@ export async function registerTenant(
           plan: 'trial',
           trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
           active: true,
-        });
-
-      const [tenant] = await tx
-        .select()
-        .from(tenants)
-        .where(eq(tenants.slug, slug))
-        .limit(1);
+        })
+        .returning();
 
       const [user] = await tx
         .insert(users)
@@ -122,7 +123,7 @@ export async function forgotPassword(email: string, log: FastifyBaseLogger): Pro
   const resetExpiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
 
   await updateUser(user.id, {
-    passwordResetToken: resetToken,
+    passwordResetToken: hashResetToken(resetToken),
     passwordResetExpiresAt: resetExpiresAt,
   });
 
@@ -136,7 +137,7 @@ export async function resetPassword(
   newPassword: string,
   log: FastifyBaseLogger,
 ): Promise<void> {
-  const user = await findUserByPasswordResetToken(token);
+  const user = await findUserByPasswordResetToken(hashResetToken(token));
   if (!user) {
     throw new AppError(404, 'TOKEN_NOT_FOUND', 'Link de recuperación inválido');
   }
@@ -149,7 +150,7 @@ export async function resetPassword(
     passwordResetToken: null,
     passwordResetExpiresAt: null,
   });
-  revokeAllForUser(user.id);
+  await revokeAllForUser(user.id);
   log.info({ userId: user.id }, 'Contraseña restablecida');
 }
 
@@ -163,18 +164,18 @@ export async function getMe(userId: string): Promise<User> {
 export async function refreshSession(
   refreshToken: string,
 ): Promise<{ user: User; refreshToken: string }> {
-  const rotated = rotateRefresh(refreshToken);
+  const rotated = await rotateRefresh(refreshToken);
   if (!rotated) {
     throw new AppError(401, 'INVALID_REFRESH', 'Refresh token inválido o expirado');
   }
   const user = await findUserById(rotated.userId);
   if (!user || !user.active) {
-    revokeRefresh(rotated.token);
+    await revokeRefresh(rotated.token);
     throw new AppError(401, 'INVALID_REFRESH', 'Refresh token inválido o expirado');
   }
   return { user, refreshToken: rotated.token };
 }
 
-export function logout(refreshToken: string): void {
-  revokeRefresh(refreshToken);
+export async function logout(refreshToken: string): Promise<void> {
+  await revokeRefresh(refreshToken);
 }

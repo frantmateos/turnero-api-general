@@ -11,6 +11,7 @@ import { AppError } from '../src/lib/errors.js';
 import {
   cancelSubscription,
   createSubscription,
+  getSubscription,
   updateSubscriptionCard,
 } from '../src/modules/billing/mp.client.js';
 
@@ -316,6 +317,19 @@ describe('MercadoPago webhook', () => {
     mp.subStatus = 'authorized';
     const res = await webhook({ type: 'subscription_preapproval', data: { id: 'unknown-sub' } }, 'unknown-sub');
     expect(res.statusCode).toBe(200);
+  });
+
+  it('returns 500 on a transient processing failure so MP retries', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+    vi.mocked(getSubscription).mockRejectedValueOnce(new Error('MP API down'));
+
+    const res = await webhook({ type: 'subscription_preapproval', data: { id: MP_SUB_ID } });
+    expect(res.statusCode).toBe(500);
+
+    // El estado del tenant no cambió: el evento se procesará en el reintento.
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
   });
 
   it('activates the tenant on an approved recurring payment', async () => {

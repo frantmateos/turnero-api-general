@@ -13,12 +13,41 @@ export const Client = Type.Object({
   createdAt: IsoDateTime,
 });
 
-export const ClientListResponse = DataResponse(Type.Array(Client));
+export const ClientListResponse = DataResponse(
+  Type.Object({
+    items: Type.Array(Client),
+    total: Type.Integer(),
+  }),
+);
 export const ClientResponse = DataResponse(Client);
 
 export const ListClientsQuery = Type.Object({
   q: Type.Optional(Type.String()),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, default: 50 })),
+  offset: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
 });
+
+// Resumen de clientes inactivos: total de clientes y quiénes no visitan desde
+// antes de la fecha de corte. Reemplaza la descarga de toda la historia de
+// turnos que el frontend hacía para calcular lo mismo.
+export const ClientStatsQuery = Type.Object({
+  inactiveSince: Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
+});
+
+export const ClientStatsResponse = DataResponse(
+  Type.Object({
+    totalClients: Type.Integer(),
+    inactive: Type.Array(
+      Type.Object({
+        id: Type.String({ format: 'uuid' }),
+        firstName: Type.String(),
+        lastName: Type.String(),
+        phone: Nullable(Type.String()),
+        lastVisit: IsoDateTime,
+      }),
+    ),
+  }),
+);
 
 export const CreateClientBody = Type.Object({
   firstName: Type.String({ minLength: 1 }),
@@ -57,5 +86,8 @@ export const ClientProfileResponse = DataResponse(
     historicPackages: Type.Array(Package),
     recentAppointments: Type.Array(AppointmentSummary),
     recentSales: Type.Array(SaleSummary),
+    // Deuda total del cliente (turnos + ventas pendientes), calculada en SQL.
+    // Evita que el frontend descargue las listas globales de pendientes.
+    pendingBalance: Money,
   }),
 );

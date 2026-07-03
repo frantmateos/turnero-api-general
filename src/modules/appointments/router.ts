@@ -9,6 +9,7 @@ import {
   AppointmentResponse,
   CreateAppointmentBody,
   ListAppointmentsQuery,
+  PaymentIdParam,
   PendingPaymentsResponse,
   RecordPaymentBody,
   UpdateAppointmentBody,
@@ -33,10 +34,13 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
     '/appointments/pending-payments',
     {
       preHandler: tenantGuard,
-      schema: { response: { 200: PendingPaymentsResponse } },
+      schema: {
+        querystring: Type.Object({ clientId: Type.Optional(Type.String({ format: 'uuid' })) }),
+        response: { 200: PendingPaymentsResponse },
+      },
     },
     async (req) => ({
-      data: await service.pendingPayments(requireTenantDb(req)),
+      data: await service.pendingPayments(requireTenantDb(req), req.query.clientId),
     }),
   );
 
@@ -117,6 +121,33 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
         req.log,
       ),
     }),
+  );
+
+  r.delete(
+    '/appointments/:id/payments/:paymentId',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: PaymentIdParam,
+        response: {
+          204: Type.Null(),
+          403: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await service.deletePayment(
+        requireTenantDb(req),
+        req.params.id,
+        req.params.paymentId,
+        req.user.role,
+        await resolveLocalDate(req, undefined),
+        req.log,
+      );
+      return reply.status(204).send(null);
+    },
   );
 
   r.delete(

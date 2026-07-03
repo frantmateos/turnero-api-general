@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { Type } from '@sinclair/typebox';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { requireTenantDb, resolveLocalDate } from '../../lib/auth.js';
 import { tenantGuard } from '../../lib/guards.js';
@@ -29,8 +30,19 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
   // Registered before any parameterized route to avoid collisions.
   r.get(
     '/sales/pending',
-    { preHandler: tenantGuard, schema: { response: { 200: PendingSalesResponse } } },
-    async (req) => ({ data: await service.pendingSales(requireTenantDb(req)) }),
+    {
+      preHandler: tenantGuard,
+      schema: {
+        querystring: Type.Object({ clientId: Type.Optional(Type.String({ format: 'uuid' })) }),
+        response: { 200: PendingSalesResponse },
+      },
+    },
+    async (req) => ({
+      data: await service.pendingSales(
+        requireTenantDb(req),
+        req.query.clientId ? { clientId: req.query.clientId } : undefined,
+      ),
+    }),
   );
 
   r.post(
@@ -63,5 +75,31 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
     async (req) => ({
       data: await service.recordPayment(requireTenantDb(req), req.params.id, { ...req.body, localDate: await resolveLocalDate(req, req.body.localDate) }, req.log),
     }),
+  );
+
+  r.delete(
+    '/sales/:id',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: SaleIdParam,
+        response: {
+          204: Type.Null(),
+          403: ErrorResponse,
+          404: ErrorResponse,
+          409: ErrorResponse,
+        },
+      },
+    },
+    async (req, reply) => {
+      await service.deleteSale(
+        requireTenantDb(req),
+        req.params.id,
+        req.user.role,
+        await resolveLocalDate(req, undefined),
+        req.log,
+      );
+      return reply.status(204).send(null);
+    },
   );
 }
