@@ -46,6 +46,7 @@ const appointmentBaseProps = {
   clientId: Nullable(Type.String({ format: 'uuid' })),
   clientFirstName: Nullable(Type.String()),
   clientLastName: Nullable(Type.String()),
+  clientPhone: Nullable(Type.String()),
   treatmentId: Type.String({ format: 'uuid' }),
   treatmentName: Nullable(Type.String()),
   employeeId: Nullable(Type.String({ format: 'uuid' })),

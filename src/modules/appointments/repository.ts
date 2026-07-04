@@ -36,6 +36,7 @@ const appointmentSelection = {
   clientId: appointments.clientId,
   clientFirstName: clients.firstName,
   clientLastName: clients.lastName,
+  clientPhone: clients.phone,
   treatmentId: appointments.treatmentId,
   treatmentName: treatments.name,
   employeeId: appointments.employeeId,

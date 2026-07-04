@@ -13,7 +13,7 @@ function getResend(): Resend | null {
 
 const year = new Date().getFullYear();
 
-function template(content: string): string {
+function template(content: string, brand = 'Kangu'): string {
   return `
 <!DOCTYPE html>
 <html lang="es">
@@ -25,7 +25,7 @@ function template(content: string): string {
   <div style="max-width:540px;margin:48px auto 24px;background:white;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,0.08);">
 
     <div style="background:#7C3AED;padding:28px 40px;">
-      <span style="color:white;font-size:22px;font-weight:700;letter-spacing:-0.3px;">Kangu</span>
+      <span style="color:white;font-size:22px;font-weight:700;letter-spacing:-0.3px;">${brand}</span>
     </div>
 
     <div style="padding:36px 40px;">
@@ -61,14 +61,32 @@ function small(text: string): string {
 
 // ─── Envío ────────────────────────────────────────────────────────────────────
 
-async function sendEmail(to: string, subject: string, html: string): Promise<void> {
+async function sendEmail(
+  to: string,
+  subject: string,
+  html: string,
+  opts?: { replyTo?: string },
+): Promise<void> {
   const resend = getResend();
   if (!resend) {
     // No logueamos el link: contiene tokens (reset) en la URL.
     log.warn({ to, subject }, 'Email no enviado: RESEND_API_KEY ausente');
     return;
   }
-  await resend.emails.send({ from: config.emailFrom, to, subject, html });
+  const { error } = await resend.emails.send({
+    from: config.emailFrom,
+    to,
+    subject,
+    html,
+    ...(opts?.replyTo ? { replyTo: opts.replyTo } : {}),
+  });
+  // Resend NO tira excepción ante un rechazo de la API: devuelve { error }. Sin
+  // este chequeo, un envío fallido pasaría como exitoso (y el job no revertiría
+  // el claim para reintentar).
+  if (error) {
+    log.warn({ to, subject, error }, 'Resend rechazó el email');
+    throw new Error(`Resend: ${error.message ?? 'envío rechazado'}`);
+  }
   log.info({ to, subject }, 'Email enviado');
 }
 
@@ -139,6 +157,66 @@ export async function sendPaymentFinalNoticeEmail(
 }
 
 // ─── Email 4: Trial por vencer ────────────────────────────────────────────────
+
+// ─── Email 7: Recordatorio de turno al paciente ──────────────────────────────
+
+const REMINDER_TZ = 'America/Argentina/Buenos_Aires';
+
+export interface AppointmentReminderData {
+  patientName: string;
+  clinicName: string; // vacío si el consultorio no lo configuró
+  when: Date;
+  treatmentName: string | null;
+  professionalName: string | null;
+  replyTo?: string;
+}
+
+// Recordatorio transaccional que se envía el día antes del turno. El remitente
+// global es Kangu, así que el nombre del consultorio va en el asunto/cuerpo y,
+// si está configurado, el reply-to apunta al mail del consultorio para que el
+// paciente pueda responderle directamente.
+export async function sendAppointmentReminderEmail(
+  to: string,
+  data: AppointmentReminderData,
+): Promise<void> {
+  const fecha = new Intl.DateTimeFormat('es-AR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone: REMINDER_TZ,
+  }).format(data.when);
+  const hora = new Intl.DateTimeFormat('es-AR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: REMINDER_TZ,
+  }).format(data.when);
+
+  const brand = data.clinicName || 'Recordatorio de turno';
+  const dondeSubject = data.clinicName ? ` en ${data.clinicName}` : '';
+  const servicioLine = data.treatmentName
+    ? p(`Servicio: <strong>${data.treatmentName}</strong>`)
+    : '';
+  const profLine = data.professionalName
+    ? p(`Profesional: <strong>${data.professionalName}</strong>`)
+    : '';
+
+  await sendEmail(
+    to,
+    `Recordatorio de tu turno${dondeSubject} — ${fecha}`,
+    template(
+      `
+      ${h2('Te recordamos tu turno')}
+      ${p(`Hola ${data.patientName}, te esperamos el <strong>${fecha}</strong> a las <strong>${hora} hs</strong>.`)}
+      ${servicioLine}
+      ${profLine}
+      ${small('Si no podés asistir, avisanos respondiendo este email así liberamos el turno.')}
+    `,
+      brand,
+    ),
+    { replyTo: data.replyTo },
+  );
+}
 
 export async function sendTrialExpiringEmail(
   email: string,

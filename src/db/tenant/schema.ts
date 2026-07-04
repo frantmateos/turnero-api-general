@@ -144,6 +144,8 @@ export const appointments = pgTable('appointments', {
   amountPaid: numeric('amount_paid', { precision: 10, scale: 2 }).default('0').notNull(),
   price: numeric('price', { precision: 10, scale: 2 }),
   notes: text('notes'),
+  // Cuándo se envió el recordatorio por email (NULL = no enviado). Idempotencia.
+  reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
