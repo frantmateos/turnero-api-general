@@ -1,0 +1,1 @@
+ALTER TABLE "tenant_payment_method" ADD COLUMN "expiry_notified_at" timestamp with time zone;

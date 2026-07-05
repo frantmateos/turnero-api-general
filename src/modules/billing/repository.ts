@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants,
@@ -73,6 +73,30 @@ export async function setSubscriptionPending(
   invalidateTenantCache(tenantId);
 }
 
+// Activa la suscripción de inmediato: MP autorizó la preapproval en la propia
+// respuesta del alta (card token válido). Deja el estado igual que la
+// confirmación del webhook (que llegará luego y es idempotente): acceso pleno
+// y limpieza de morosidad/cancelación programada previas.
+export async function setSubscriptionActive(
+  tenantId: string,
+  mpSubscriptionId: string,
+): Promise<void> {
+  await db
+    .update(tenants)
+    .set({
+      mpSubscriptionId,
+      plan: 'active',
+      active: true,
+      subscriptionStatus: 'active',
+      pastDueAt: null,
+      subscriptionEndsAt: null,
+      pastDueReminderSentAt: null,
+      pastDueFinalNoticeSentAt: null,
+    })
+    .where(eq(tenants.id, tenantId));
+  invalidateTenantCache(tenantId);
+}
+
 // Cancela la suscripción del lado de la app y desactiva el tenant de inmediato.
 // Se usa cuando no hay período pago pendiente (p. ej. cancelar durante past_due).
 export async function setCanceled(tenantId: string): Promise<void> {
@@ -115,7 +139,9 @@ export async function findTenantByMpSubscriptionId(
 }
 
 // Guarda (o actualiza) la tarjeta vigente del tenant. Upsert por tenant_id: una
-// fila por tenant, siempre la última tarjeta asociada.
+// fila por tenant, siempre la última tarjeta asociada. El claim del aviso de
+// vencimiento se resetea SOLO si cambió el vencimiento (tarjeta nueva): los
+// cobros mensuales exitosos con la misma tarjeta no deben re-disparar el aviso.
 export async function upsertPaymentMethod(
   tenantId: string,
   data: PaymentMethodData,
@@ -125,7 +151,16 @@ export async function upsertPaymentMethod(
     .values({ tenantId, ...data, updatedAt: new Date() })
     .onConflictDoUpdate({
       target: tenantPaymentMethods.tenantId,
-      set: { ...data, updatedAt: new Date() },
+      set: {
+        ...data,
+        updatedAt: new Date(),
+        expiryNotifiedAt: sql`CASE
+          WHEN ${tenantPaymentMethods.expMonth} IS DISTINCT FROM excluded.exp_month
+            OR ${tenantPaymentMethods.expYear} IS DISTINCT FROM excluded.exp_year
+          THEN NULL
+          ELSE ${tenantPaymentMethods.expiryNotifiedAt}
+        END`,
+      },
     });
 }
 
