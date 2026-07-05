@@ -33,6 +33,7 @@ import { appointmentsRoutes } from './modules/appointments/router.js';
 import { salesRoutes } from './modules/sales/router.js';
 import { billingRoutes } from './modules/billing/router.js';
 import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
+import { whatsappWebhookRoutes } from './modules/reminders/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -131,6 +132,9 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Webhook público de MercadoPago — sin auth ni resolveTenant, fuera de /api/v1.
   await app.register(mercadopagoWebhookRoutes);
+
+  // Webhook público de WhatsApp (estados de entrega + respuestas de botón).
+  await app.register(whatsappWebhookRoutes);
 
   if (config.googleClientId && config.googleClientSecret) {
     await registerGoogleOAuth(app);

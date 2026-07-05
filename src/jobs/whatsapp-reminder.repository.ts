@@ -195,16 +195,3 @@ export async function registerSentMessage(
   `;
 }
 
-// ─── Ruteo del webhook ────────────────────────────────────────────────────────
-
-export async function findTenantSchemaByMessageId(
-  globalSql: Sql,
-  waMessageId: string,
-): Promise<string | null> {
-  const rows = await globalSql<{ tenantSchema: string }[]>`
-    SELECT tenant_schema AS "tenantSchema"
-    FROM whatsapp_message_index
-    WHERE wa_message_id = ${waMessageId}
-  `;
-  return rows[0]?.tenantSchema ?? null;
-}
