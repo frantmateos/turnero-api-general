@@ -90,6 +90,18 @@ export const refreshTokens = pgTable('refresh_tokens', {
   index('idx_refresh_tokens_family_id').on(t.familyId),
 ]);
 
+// Índice global de mensajes de WhatsApp salientes. Los eventos del webhook
+// (delivered/read/failed) traen solo el wamid, sin contexto de tenant: esta
+// tabla los rutea al schema correcto. También cuenta los envíos del día contra
+// el tier de destinatarios de Meta (250/día inicial, WHATSAPP_DAILY_LIMIT).
+export const whatsappMessageIndex = pgTable('whatsapp_message_index', {
+  waMessageId: text('wa_message_id').primaryKey(),
+  tenantSchema: text('tenant_schema').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [
+  index('idx_whatsapp_message_index_created_at').on(t.createdAt),
+]);
+
 export type Tenant = typeof tenants.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type TenantPaymentMethod = typeof tenantPaymentMethods.$inferSelect;
