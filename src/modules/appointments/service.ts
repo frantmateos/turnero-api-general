@@ -136,6 +136,13 @@ export async function update(db: TenantDb, id: string, body: Static<typeof Updat
         ? treatment.price
         : undefined;
 
+  // Reprogramar resetea los recordatorios: sin esto el paciente recibiría el
+  // recordatorio con la fecha vieja (o ninguno) y su confirmación previa
+  // dejaría de tener sentido para el horario nuevo.
+  const rescheduled = Boolean(
+    body.datetime && new Date(body.datetime).getTime() !== existing.datetime.getTime(),
+  );
+
   await repo.update(db, id, {
     ...(body.datetime ? { datetime: new Date(body.datetime) } : {}),
     ...(body.room !== undefined ? { room: body.room } : {}),
@@ -143,7 +150,12 @@ export async function update(db: TenantDb, id: string, body: Static<typeof Updat
     ...(body.employeeId !== undefined ? { employeeId: body.employeeId } : {}),
     ...(newPrice !== undefined ? { price: newPrice } : {}),
     ...(body.notes !== undefined ? { notes: body.notes } : {}),
+    ...(rescheduled
+      ? { reminderSentAt: null, confirmationStatus: 'none', confirmationAt: null }
+      : {}),
   });
+
+  if (rescheduled) await repo.supersedeReminders(db, id);
 
   return getByIdFull(db, id);
 }

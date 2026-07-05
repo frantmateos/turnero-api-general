@@ -9,6 +9,7 @@ import {
   employees,
   packageTreatments,
   packages,
+  reminderMessages,
   treatments,
   type Appointment,
   type AppointmentPayment,
@@ -105,6 +106,18 @@ export async function update(
     .where(eq(appointments.id, id))
     .returning();
   return row;
+}
+
+// Invalida los recordatorios de WhatsApp del turno (al reprogramarlo): las
+// filas superseded dejan de contar como claim y el motor re-envía contra la
+// fecha nueva en su próxima corrida.
+export async function supersedeReminders(db: TenantDb, appointmentId: string): Promise<void> {
+  await db
+    .update(reminderMessages)
+    .set({ superseded: true })
+    .where(
+      and(eq(reminderMessages.appointmentId, appointmentId), eq(reminderMessages.superseded, false)),
+    );
 }
 
 export async function setAttendance(
