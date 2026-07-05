@@ -25,6 +25,7 @@ const appointmentSelection = {
   room: appointments.room,
   attendance: sql<'expected' | 'present' | 'absent'>`${appointments.attendance}`,
   paymentStatus: sql<'unpaid' | 'partial' | 'paid' | 'covered_by_package'>`${appointments.paymentStatus}`,
+  confirmationStatus: sql<'none' | 'confirmed' | 'declined'>`${appointments.confirmationStatus}`,
   amountPaid: appointments.amountPaid,
   pendingBalance: sql<string>`CASE
     WHEN ${appointments.paymentStatus} = 'covered_by_package' THEN '0'

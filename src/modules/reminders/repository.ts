@@ -1,8 +1,9 @@
 import type { Sql } from 'postgres';
 
-// Repositorio del módulo de recordatorios: ruteo y actualizaciones del webhook.
-// Las funciones de tenant reciben el `Sql` del pool del tenant; el índice
-// global se consulta con el `sql` del pool public.
+// Repositorio del módulo de recordatorios: ruteo/actualizaciones del webhook y
+// consultas de estadísticas. Las funciones de tenant reciben el `Sql` del pool
+// del tenant (timezone Argentina a nivel de conexión, por eso los ::date
+// resuelven en hora local); el índice global se consulta con el pool public.
 
 // ─── Ruteo del webhook (wamid → tenant) ───────────────────────────────────────
 
@@ -93,4 +94,97 @@ export async function applyReminderResponse(
     `;
   }
   return true;
+}
+
+// ─── Estadísticas ─────────────────────────────────────────────────────────────
+
+// Las filas skipped y superseded no cuentan: no representan mensajes que el
+// paciente haya recibido (omitidos por diseño o invalidados por reprogramación).
+
+export interface ReminderStatsRow {
+  sent: number;
+  delivered: number;
+  read: number;
+  failed: number;
+  confirmed: number;
+  declined: number;
+}
+
+export async function getStats(client: Sql, from: string, to: string): Promise<ReminderStatsRow> {
+  const rows = await client<[ReminderStatsRow]>`
+    SELECT
+      count(*) FILTER (WHERE status <> 'skipped')::int AS sent,
+      count(*) FILTER (WHERE status IN ('delivered', 'read'))::int AS delivered,
+      count(*) FILTER (WHERE status = 'read')::int AS read,
+      count(*) FILTER (WHERE status = 'failed')::int AS failed,
+      count(*) FILTER (WHERE response = 'confirmed')::int AS confirmed,
+      count(*) FILTER (WHERE response = 'declined')::int AS declined
+    FROM reminder_messages
+    WHERE NOT superseded
+      AND created_at::date >= ${from}
+      AND created_at::date <= ${to}
+  `;
+  return rows[0] ?? { sent: 0, delivered: 0, read: 0, failed: 0, confirmed: 0, declined: 0 };
+}
+
+export interface ReminderMessageRow {
+  id: string;
+  createdAt: string;
+  offsetHours: number;
+  templateKey: string;
+  phone: string;
+  status: string;
+  errorCode: number | null;
+  response: string;
+  respondedAt: string | null;
+  appointmentId: string;
+  appointmentDatetime: string;
+  clientFirstName: string | null;
+  clientLastName: string | null;
+  treatmentName: string | null;
+}
+
+export async function listMessages(
+  client: Sql,
+  params: { from: string; to: string; page: number; pageSize: number },
+): Promise<{ items: ReminderMessageRow[]; total: number }> {
+  const offset = (params.page - 1) * params.pageSize;
+  const [items, countRows] = await Promise.all([
+    client<ReminderMessageRow[]>`
+      SELECT
+        rm.id,
+        to_char(rm.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
+        rm.offset_hours AS "offsetHours",
+        rm.template_key AS "templateKey",
+        rm.phone,
+        rm.status,
+        rm.error_code AS "errorCode",
+        rm.response,
+        to_char(rm.responded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "respondedAt",
+        a.id AS "appointmentId",
+        to_char(a.datetime AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "appointmentDatetime",
+        c.first_name AS "clientFirstName",
+        c.last_name AS "clientLastName",
+        t.name AS "treatmentName"
+      FROM reminder_messages rm
+      JOIN appointments a ON a.id = rm.appointment_id
+      LEFT JOIN clients c ON c.id = a.client_id
+      LEFT JOIN treatments t ON t.id = a.treatment_id
+      WHERE NOT rm.superseded
+        AND rm.status <> 'skipped'
+        AND rm.created_at::date >= ${params.from}
+        AND rm.created_at::date <= ${params.to}
+      ORDER BY rm.created_at DESC
+      LIMIT ${params.pageSize} OFFSET ${offset}
+    `,
+    client<[{ total: number }]>`
+      SELECT count(*)::int AS total
+      FROM reminder_messages rm
+      WHERE NOT rm.superseded
+        AND rm.status <> 'skipped'
+        AND rm.created_at::date >= ${params.from}
+        AND rm.created_at::date <= ${params.to}
+    `,
+  ]);
+  return { items, total: countRows[0]?.total ?? 0 };
 }

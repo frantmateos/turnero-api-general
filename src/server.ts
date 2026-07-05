@@ -34,6 +34,7 @@ import { salesRoutes } from './modules/sales/router.js';
 import { billingRoutes } from './modules/billing/router.js';
 import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 import { whatsappWebhookRoutes } from './modules/reminders/webhook.js';
+import { remindersRoutes } from './modules/reminders/router.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -176,6 +177,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(reportsRoutes);
           await tenantInstance.register(settingsRoutes);
           await tenantInstance.register(billingRoutes);
+          await tenantInstance.register(remindersRoutes);
         },
         { prefix: '/:tenantId' },
       );

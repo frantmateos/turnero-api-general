@@ -14,6 +14,13 @@ export const PaymentStatus = Type.Union([
   Type.Literal('covered_by_package'),
 ]);
 
+// Respuesta del paciente al recordatorio de WhatsApp.
+export const ConfirmationStatus = Type.Union([
+  Type.Literal('none'),
+  Type.Literal('confirmed'),
+  Type.Literal('declined'),
+]);
+
 const PaymentMethod = Type.Union([
   Type.Literal('cash'),
   Type.Literal('transfer'),
@@ -38,6 +45,7 @@ const appointmentBaseProps = {
   room: Type.Integer(),
   attendance: AttendanceStatus,
   paymentStatus: PaymentStatus,
+  confirmationStatus: ConfirmationStatus,
   price: Nullable(Money),
   amountPaid: Money,
   pendingBalance: Money,
