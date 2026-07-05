@@ -67,6 +67,9 @@ export const tenantPaymentMethods = pgTable('tenant_payment_method', {
   lastFour: text('last_four'), // "0604"
   expMonth: integer('exp_month'), // 1-12
   expYear: integer('exp_year'), // 2030
+  // Claim del aviso "tu tarjeta está por vencer" (job card-expiry-reminder).
+  // Se limpia cuando cambia el vencimiento (tarjeta nueva = nuevo ciclo de aviso).
+  expiryNotifiedAt: timestamptz('expiry_notified_at'),
   updatedAt: timestamptz('updated_at').defaultNow().notNull(),
 });
 
