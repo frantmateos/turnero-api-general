@@ -1,8 +1,10 @@
 // Normaliza un teléfono de texto libre a formato internacional para la Cloud
 // API de WhatsApp (solo dígitos, con código de país, sin "+").
 //
-// Port de turnero-web/src/lib/phone.ts — duplicado deliberado: no hay paquete
-// compartido entre repos y la lógica es estable. Si se toca acá, tocar allá.
+// Derivado de turnero-web/src/lib/phone.ts pero con una diferencia deliberada:
+// acá NO se agrega el "9" de celular argentino. wa.me (web) lo exige; la Cloud
+// API lo acepta sin 9 y lo normaliza sola (devuelve el wa_id 549... en
+// contacts), y la allowed list del modo test lo rechaza con 9 (error 131030).
 //
 // Los teléfonos se guardan como texto libre (sin formato garantizado), así que
 // la normalización es CONSERVADORA: si no puede producir un número plausible
@@ -49,19 +51,19 @@ export function normalizePhoneForWhatsApp(
 }
 
 /**
- * Normalización de la parte nacional argentina para WhatsApp.
- * WhatsApp exige el "9" de celular tras el código de país (54 9 ...).
- * Maneja de forma conservadora el "15" legacy solo en el caso dominante
- * (área 11); para otras áreas no se adivina.
+ * Normalización de la parte nacional argentina para la Cloud API.
+ * Converge todo al formato SIN el 9 de celular (54 + área + abonado): es el
+ * que usa el propio panel de Meta y el que exige la allowed list del modo
+ * test. Maneja el "15" legacy solo en el caso dominante (área 11).
  */
 function normalizeArgentinaNational(national: string): string {
-  // Prefijo troncal 0 (ej. 011 → 11).
+  // Prefijo troncal 0 (ej. 0351 → 351).
   national = national.replace(/^0/, '');
-  // Si ya viene con el 9 de celular, lo quitamos para re-agregarlo uniforme.
+  // Números guardados como "+54 9 ..." o "9 351 ...": se quita el 9.
   national = national.replace(/^9/, '');
-  // Buenos Aires (área 11) con "15" de celular: 11 + 15 + abonado → se quita el 15.
+  // Buenos Aires (área 11) con "15" legacy: 11 + 15 + abonado → sin el 15.
   if (national.startsWith('11') && national.slice(2, 4) === '15') {
     national = '11' + national.slice(4);
   }
-  return '9' + national;
+  return national;
 }

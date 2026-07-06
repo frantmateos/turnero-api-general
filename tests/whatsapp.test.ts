@@ -10,20 +10,26 @@ import {
 } from '../src/lib/whatsapp.js';
 
 describe('normalizePhoneForWhatsApp', () => {
-  it('agrega 54 y el 9 de celular a un número argentino pelado', () => {
-    expect(normalizePhoneForWhatsApp('11 2345-6789')).toBe('5491123456789');
+  // La Cloud API usa el formato argentino SIN el 9 de celular (a diferencia de
+  // wa.me en el frontend): 54 + área + abonado.
+  it('agrega 54 a un número argentino pelado, sin el 9', () => {
+    expect(normalizePhoneForWhatsApp('11 2345-6789')).toBe('541123456789');
   });
 
-  it('respeta un número que ya viene completo con 54 9', () => {
-    expect(normalizePhoneForWhatsApp('+54 9 11 2345-6789')).toBe('5491123456789');
+  it('quita el 9 a un número guardado como +54 9', () => {
+    expect(normalizePhoneForWhatsApp('+54 9 11 2345-6789')).toBe('541123456789');
+  });
+
+  it('quita el 0 troncal', () => {
+    expect(normalizePhoneForWhatsApp('0351 230-7845')).toBe('543512307845');
   });
 
   it('quita el 15 legacy en el área 11', () => {
-    expect(normalizePhoneForWhatsApp('011 15-2345-6789')).toBe('5491123456789');
+    expect(normalizePhoneForWhatsApp('011 15-2345-6789')).toBe('541123456789');
   });
 
   it('quita el prefijo internacional 00', () => {
-    expect(normalizePhoneForWhatsApp('0054 9 11 2345 6789')).toBe('5491123456789');
+    expect(normalizePhoneForWhatsApp('0054 9 11 2345 6789')).toBe('541123456789');
   });
 
   it('devuelve null para basura o vacío', () => {
