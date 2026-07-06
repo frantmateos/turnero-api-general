@@ -5,6 +5,7 @@ import { runTrialEnforcement } from './trial-enforcement.job.js';
 import { runTrialReminder } from './trial-reminder.job.js';
 import { runPastDueEnforcement } from './past-due-enforcement.job.js';
 import { runPastDueReminder } from './past-due-reminder.job.js';
+import { runCardExpiryReminder } from './card-expiry-reminder.job.js';
 import { runSubscriptionExpiry } from './subscription-expiry.job.js';
 import { runRefreshTokenPurge } from './refresh-token-purge.job.js';
 import { runAppointmentReminder } from './appointment-reminder.job.js';
@@ -53,6 +54,7 @@ export function registerJobs(): ScheduledTask[] {
     scheduleDaily('trial-reminder', runTrialReminder),
     scheduleDaily('past-due-enforcement', runPastDueEnforcement),
     scheduleDaily('past-due-reminder', runPastDueReminder),
+    scheduleDaily('card-expiry-reminder', runCardExpiryReminder),
     scheduleDaily('subscription-expiry', runSubscriptionExpiry),
     scheduleDaily('refresh-token-purge', runRefreshTokenPurge),
     scheduleCron('appointment-reminder', DAILY_AT_10, runAppointmentReminder),

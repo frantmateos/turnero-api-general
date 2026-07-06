@@ -156,6 +156,34 @@ export async function sendPaymentFinalNoticeEmail(
   );
 }
 
+// ─── Email 8: Tarjeta por vencer ─────────────────────────────────────────────
+
+// Aviso proactivo antes de que el débito falle por tarjeta vencida. Se envía
+// una vez por tarjeta (claim en expiry_notified_at, reseteado al cambiarla).
+export async function sendCardExpiryReminderEmail(
+  email: string,
+  firstName: string,
+  tenantId: string,
+  card: { brand: string | null; lastFour: string | null; expMonth: number; expYear: number },
+): Promise<void> {
+  const label = [card.brand, card.lastFour ? `terminada en ${card.lastFour}` : null]
+    .filter(Boolean)
+    .join(' ');
+  const expiry = `${String(card.expMonth).padStart(2, '0')}/${card.expYear}`;
+  const link = `${config.appUrl}/${tenantId}/settings/billing`;
+  await sendEmail(
+    email,
+    'Tu tarjeta está por vencer — Kangu',
+    template(`
+      ${h2('Tu tarjeta está por vencer')}
+      ${p(`Hola ${firstName}, la tarjeta ${label || 'asociada a tu suscripción'} vence en <strong>${expiry}</strong>.`)}
+      ${p('Actualizala ahora para que el débito mensual siga funcionando sin interrupciones.')}
+      ${btn(link, 'Cambiar tarjeta')}
+      ${small('Si ya la actualizaste, podés ignorar este mensaje.')}
+    `),
+  );
+}
+
 // ─── Email 4: Trial por vencer ────────────────────────────────────────────────
 
 // ─── Email 7: Recordatorio de turno al paciente ──────────────────────────────

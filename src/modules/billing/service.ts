@@ -2,10 +2,16 @@ import type { FastifyBaseLogger } from 'fastify';
 import type { Tenant } from '../../db/global/schema.js';
 import { config } from '../../config/index.js';
 import { Errors } from '../../lib/errors.js';
-import { createPendingSubscription, cancelSubscription, getSubscription } from './mp.client.js';
+import {
+  createSubscription,
+  updateSubscriptionCard,
+  cancelSubscription,
+  getSubscription,
+} from './mp.client.js';
 import {
   setCanceled,
   setCanceledAtPeriodEnd,
+  setSubscriptionActive,
   setSubscriptionPending,
   findPaymentMethod,
   findUserEmail,
@@ -27,25 +33,28 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-// Inicia (o reactiva) la suscripción con el flujo de checkout de MercadoPago.
-// Crea una preapproval `pending` sin medio de pago y devuelve el `initPoint` al
-// que el frontend redirige: el pagador inicia sesión en su cuenta de MP y
-// autoriza el débito recurrente. La activación (pending → active) la confirma
-// el webhook tras el primer cobro. `userId` identifica al titular cuyo email se
-// usa como payer_email de la preapproval.
+// Inicia (o reactiva) la suscripción con una tarjeta tokenizada in-page: el
+// frontend envía el card token generado por el Brick y MP autoriza el débito
+// recurrente contra esa tarjeta, sin login ni cuenta de MercadoPago del pagador.
+// `payer_email` (del usuario autenticado) es solo referencia del pagador.
 //
 // Casos cubiertos con el mismo endpoint:
-//  - Alta nueva (trial/expired/canceled): crea la preapproval y redirige.
-//  - Reactivación (past_due/paused): cancela la preapproval anterior en MP para
-//    no dejar dos suscripciones cobrando, luego crea una nueva y redirige.
+//  - Alta nueva (trial/expired/canceled): crea una preapproval `authorized` con
+//    la tarjeta. Si MP responde authorized, el acceso se habilita al instante
+//    (el webhook lo re-confirma de forma idempotente); si responde pending,
+//    queda a la espera del webhook.
+//  - Reactivación (past_due/paused): actualiza la tarjeta de la MISMA
+//    preapproval (PUT). MP reintenta los cobros pendientes con la tarjeta nueva
+//    y no quedan suscripciones huérfanas.
 export async function subscribe(
   tenant: Tenant,
   userId: string,
+  cardToken: string,
   log: FastifyBaseLogger,
-): Promise<{ initPoint: string }> {
+): Promise<{ status: 'active' | 'pending' }> {
   // Cancelación a fin de período: sigue con plan 'active' y acceso vigente, pero
   // subscriptionStatus 'canceled'. Reactivar acá es un alta nueva (la preapproval
-  // anterior ya se canceló en MP al cancelar), no una reactivación con re-cancel.
+  // anterior ya se canceló en MP al cancelar), no una actualización de tarjeta.
   const isScheduledCancel = tenant.subscriptionStatus === 'canceled' && tenant.plan === 'active';
   const isNew = SUBSCRIBABLE_PLANS.has(tenant.plan) || isScheduledCancel;
   const isReactivation = REACTIVATABLE_PLANS.has(tenant.plan) && !!tenant.mpSubscriptionId;
@@ -53,35 +62,65 @@ export async function subscribe(
     throw Errors.conflict('El consultorio ya tiene una suscripción activa', 'ALREADY_SUBSCRIBED');
   }
 
+  if (isReactivation) {
+    const { status } = await updateSubscriptionCard(tenant.mpSubscriptionId!, cardToken);
+    if (status === 'authorized') {
+      await setSubscriptionActive(tenant.id, tenant.mpSubscriptionId!);
+      log.info(
+        { tenantId: tenant.id, subscriptionId: tenant.mpSubscriptionId },
+        'Suscripción reactivada con tarjeta nueva',
+      );
+      return { status: 'active' };
+    }
+    // MP quedó procesando la verificación: el webhook confirmará el resultado.
+    await setSubscriptionPending(tenant.id, tenant.mpSubscriptionId!);
+    log.info(
+      { tenantId: tenant.id, subscriptionId: tenant.mpSubscriptionId, mpStatus: status },
+      'Reactivación pendiente de confirmación de MP',
+    );
+    return { status: 'pending' };
+  }
+
   const payerEmail = await findUserEmail(userId);
   if (!payerEmail || !isValidEmail(payerEmail)) {
     throw Errors.badRequest('Tu cuenta no tiene un email válido para procesar el pago', 'INVALID_PAYER_EMAIL');
   }
 
-  // Reactivación: cancelamos la preapproval anterior antes de crear la nueva.
-  // Best-effort —si ya estaba cancelada en MP no debe frenar el alta nueva—,
-  // pero logueamos el fallo porque podría dejar una suscripción cobrando.
-  if (isReactivation) {
-    try {
-      await cancelSubscription(tenant.mpSubscriptionId!);
-    } catch (err) {
-      log.warn(
-        { err, tenantId: tenant.id, subscriptionId: tenant.mpSubscriptionId },
-        'No se pudo cancelar la suscripción anterior al reactivar',
-      );
-    }
+  const { subscriptionId, status } = await createSubscription(tenant.id, payerEmail, cardToken);
+
+  if (status === 'authorized') {
+    await setSubscriptionActive(tenant.id, subscriptionId);
+    log.info({ tenantId: tenant.id, subscriptionId }, 'Suscripción creada y autorizada');
+    return { status: 'active' };
   }
 
-  const { subscriptionId, initPoint } = await createPendingSubscription(tenant.id, payerEmail);
-
-  // Guardamos el id ya como pending: el webhook resuelve el tenant por este id
+  // Guardamos el id como pending: el webhook resuelve el tenant por este id
   // cuando MP confirme el pago. El acceso se habilita recién al pasar a active.
   await setSubscriptionPending(tenant.id, subscriptionId);
   log.info(
-    { tenantId: tenant.id, subscriptionId, reactivation: isReactivation },
-    'Suscripción iniciada (checkout redirect)',
+    { tenantId: tenant.id, subscriptionId, mpStatus: status },
+    'Suscripción creada, pendiente de confirmación de MP',
   );
-  return { initPoint };
+  return { status: 'pending' };
+}
+
+// Cambia la tarjeta del débito con la suscripción activa (tarjeta por vencer,
+// robo, etc.). Misma preapproval, tarjeta nueva. Solo tiene sentido con una
+// suscripción vigente; los estados past_due/paused reactivan vía subscribe.
+export async function updatePaymentMethod(
+  tenant: Tenant,
+  cardToken: string,
+  log: FastifyBaseLogger,
+): Promise<{ ok: boolean }> {
+  if (!tenant.mpSubscriptionId || tenant.subscriptionStatus !== 'active') {
+    throw Errors.conflict('No hay una suscripción activa para actualizar', 'NO_SUBSCRIPTION');
+  }
+  await updateSubscriptionCard(tenant.mpSubscriptionId, cardToken);
+  log.info(
+    { tenantId: tenant.id, subscriptionId: tenant.mpSubscriptionId },
+    'Tarjeta de la suscripción actualizada',
+  );
+  return { ok: true };
 }
 
 // Cancela la suscripción "a fin de período": cancela la preapproval en MP (cero
@@ -115,9 +154,25 @@ export async function cancel(
       const next = sub.next_payment_date ? new Date(sub.next_payment_date) : null;
       if (next && !Number.isNaN(next.getTime()) && next.getTime() > Date.now()) {
         periodEnd = next;
+      } else {
+        // next_payment_date puede apuntar al pasado durante la ventana en que
+        // MP ya debitó la cuota pero todavía no corrió la fecha (minutos tras
+        // el cobro). Si hubo al menos un cobro, honramos igual el período
+        // pagado: último cobro + 1 mes.
+        const charged = sub.summarized?.charged_quantity ?? 0;
+        const lastCharged = sub.summarized?.last_charged_date
+          ? new Date(sub.summarized.last_charged_date)
+          : null;
+        if (charged > 0 && lastCharged && !Number.isNaN(lastCharged.getTime())) {
+          const paidUntil = new Date(lastCharged);
+          paidUntil.setMonth(paidUntil.getMonth() + 1);
+          if (paidUntil.getTime() > Date.now()) {
+            periodEnd = paidUntil;
+          }
+        }
       }
     } catch (err) {
-      log.warn({ err, tenantId: tenant.id }, 'No se pudo leer next_payment_date al cancelar');
+      log.warn({ err, tenantId: tenant.id }, 'No se pudo leer el período pagado al cancelar');
     }
   }
 

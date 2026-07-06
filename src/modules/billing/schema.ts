@@ -1,12 +1,24 @@
 import { Type } from '@sinclair/typebox';
 import { DataResponse, IsoDateTime, Nullable } from '../../lib/schemas.js';
 
-// El alta no lleva body: el pagador autoriza la suscripción en el checkout de
-// MercadoPago y el payer_email sale del usuario autenticado.
-// El backend crea una preapproval `pending` y devuelve el init_point del
-// checkout de MP al que el frontend redirige para iniciar sesión y autorizar.
+// El frontend tokeniza la tarjeta in-page (Brick) y envía solo el card token
+// de un solo uso; la tarjeta cruda nunca llega al backend. El payer_email sale
+// del usuario autenticado.
+export const SubscribeBody = Type.Object({
+  cardToken: Type.String({ minLength: 1, maxLength: 128 }),
+});
+
+// `active`: MP autorizó la tarjeta en el alta y el acceso ya está habilitado.
+// `pending`: MP sigue procesando la verificación; el webhook confirma luego y
+// el frontend lo refleja vía polling del status.
 export const SubscribeResponse = DataResponse(
-  Type.Object({ initPoint: Type.String() }),
+  Type.Object({
+    status: Type.Union([Type.Literal('active'), Type.Literal('pending')]),
+  }),
+);
+
+export const UpdatePaymentMethodResponse = DataResponse(
+  Type.Object({ ok: Type.Boolean() }),
 );
 
 export const CancelResponse = DataResponse(

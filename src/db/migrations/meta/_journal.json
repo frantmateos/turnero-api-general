@@ -64,6 +64,13 @@
       "when": 1783101543053,
       "tag": "0008_yellow_logan",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1783288700048,
+      "tag": "0009_flaky_nitro",
+      "breakpoints": true
     }
   ]
 }

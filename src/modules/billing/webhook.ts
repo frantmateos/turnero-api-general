@@ -20,6 +20,7 @@ import {
 import {
   findTenantByMpSubscriptionId,
   findTenantOwnerContact,
+  findPaymentMethod,
   claimPastDueReminder,
   unclaimPastDueReminder,
   upsertPaymentMethod,
@@ -252,9 +253,32 @@ async function resolveRecurringPaymentPatch(
     void persistCardFromPayment(tenant.id, ap.payment.id, log);
   }
 
-  // Pago rechazado → past_due: avisamos por email (una sola vez por episodio,
-  // vía claim). Fire-and-forget: el aviso no debe demorar ni romper el patch.
   if (patch.subscriptionStatus === 'past_due') {
+    // Uso justo: la gracia existe para clientes con historial de pago. Si el
+    // tenant nunca tuvo un cobro aprobado (sin tarjeta persistida), el rechazo
+    // del PRIMER débito suspende el acceso de inmediato: sin esto, una tarjeta
+    // que nunca pasó un cobro regala GRACE_DAYS de uso gratis. La UI muestra
+    // "acceso suspendido, actualizá tu tarjeta" y la reactivación va por el
+    // subscribe habitual (PUT de tarjeta sobre la misma preapproval).
+    const hasPaidBefore = (await findPaymentMethod(tenant.id)) !== null;
+    if (!hasPaidBefore) {
+      log.info(
+        { tenantId: tenant.id },
+        'Primer débito rechazado sin pagos previos: suspensión inmediata (sin gracia)',
+      );
+      return {
+        tenantId: tenant.id,
+        patch: {
+          plan: 'past_due',
+          subscriptionStatus: 'past_due',
+          active: false,
+          pastDueAt: null,
+        },
+      };
+    }
+
+    // Pago rechazado con historial → gracia: avisamos por email (una sola vez
+    // por episodio, vía claim). Fire-and-forget: no debe demorar el patch.
     void notifyPaymentFailed(tenant.id, log);
   }
 

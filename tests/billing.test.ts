@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeAll, db, sql } from '../src/db/index.js';
-import { tenants, users } from '../src/db/global/schema.js';
+import { tenants, tenantPaymentMethods, users } from '../src/db/global/schema.js';
 import { hashPassword } from '../src/lib/auth.js';
 import { createTenantSchema } from '../src/lib/tenant-provisioning.js';
 import { invalidateTenantCache } from '../src/lib/tenant.js';
@@ -172,12 +172,23 @@ describe('Billing subscribe', () => {
 
   it('returns 402 CARD_REJECTED when MercadoPago rejects the card', async () => {
     await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    // mp.client traduce el 4xx de MP (tarjeta rechazada/token inválido) a 402.
     vi.mocked(createSubscription).mockRejectedValueOnce(
-      new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago'),
+      new AppError(402, 'CARD_REJECTED', 'La tarjeta fue rechazada. Verificá los datos o probá con otra tarjeta.'),
     );
     const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
     expect(res.statusCode).toBe(402);
     expect(res.json().code).toBe('CARD_REJECTED');
+  });
+
+  it('propagates 502 MP_API_ERROR when MercadoPago is unavailable', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    vi.mocked(createSubscription).mockRejectedValueOnce(
+      new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago'),
+    );
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
+    expect(res.statusCode).toBe(502);
+    expect(res.json().code).toBe('MP_API_ERROR');
   });
 
   it('allows subscribing from an expired (inactive) tenant via billingGuard', async () => {
@@ -242,6 +253,26 @@ describe('Billing reactivation (card token / PUT)', () => {
   });
 });
 
+describe('Billing payment method update', () => {
+  it('updates the card of an active subscription', async () => {
+    vi.mocked(updateSubscriptionCard).mockClear();
+    mp.updateStatus = 'authorized';
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/payment-method'), CARD_BODY);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.ok).toBe(true);
+    expect(vi.mocked(updateSubscriptionCard)).toHaveBeenCalledWith(MP_SUB_ID, 'tok-test');
+  });
+
+  it('rejects the update when there is no active subscription', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, mpSubscriptionId: null, active: true });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/payment-method'), CARD_BODY);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe('NO_SUBSCRIPTION');
+  });
+});
+
 describe('Billing cancel', () => {
   it('forbids cancel for non-owner roles', async () => {
     await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
@@ -259,6 +290,51 @@ describe('Billing cancel', () => {
     expect(t!.plan).toBe('canceled');
     expect(t!.subscriptionStatus).toBe('canceled');
     expect(t!.active).toBe(false);
+  });
+
+  it('keeps access until period end using next_payment_date', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+    const nextPayment = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    vi.mocked(getSubscription).mockResolvedValueOnce({
+      id: MP_SUB_ID,
+      status: 'authorized',
+      next_payment_date: nextPayment.toISOString(),
+    });
+
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/cancel'));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.accessUntil).toBe(nextPayment.toISOString());
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    // Conserva el acceso: plan/active quedan vigentes hasta subscriptionEndsAt.
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
+    expect(t!.subscriptionStatus).toBe('canceled');
+    expect(t!.subscriptionEndsAt?.toISOString()).toBe(nextPayment.toISOString());
+  });
+
+  it('honors the paid period via summarized when next_payment_date is stale', async () => {
+    // Ventana post-débito: MP ya cobró la cuota pero next_payment_date sigue
+    // apuntando al pasado. El período pagado se deriva de last_charged_date + 1 mes.
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', mpSubscriptionId: MP_SUB_ID, active: true });
+    const lastCharged = new Date(Date.now() - 24 * 60 * 60 * 1000); // ayer
+    vi.mocked(getSubscription).mockResolvedValueOnce({
+      id: MP_SUB_ID,
+      status: 'authorized',
+      next_payment_date: lastCharged.toISOString(), // pasado (aún no corrida)
+      summarized: { charged_quantity: 1, last_charged_date: lastCharged.toISOString() },
+    });
+
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/cancel'));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.accessUntil).not.toBeNull();
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.plan).toBe('active');
+    expect(t!.active).toBe(true);
+    expect(t!.subscriptionStatus).toBe('canceled');
+    // Fin del período = último cobro + 1 mes (futuro).
+    expect(t!.subscriptionEndsAt!.getTime()).toBeGreaterThan(Date.now());
   });
 });
 
@@ -371,9 +447,31 @@ describe('MercadoPago webhook', () => {
 
     const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
     expect(t!.subscriptionStatus).toBe('past_due');
-    // Un rechazo inicia el período de gracia (7 días): el acceso NO se corta
-    // todavía (active sigue true) y se marca pastDueAt. El job diario corta luego.
+    // Un rechazo inicia el período de gracia: el acceso NO se corta todavía
+    // (active sigue true) y se marca pastDueAt. El job diario corta luego.
     expect(t!.active).toBe(true);
     expect(t!.pastDueAt).not.toBeNull();
+  });
+
+  it('suspends immediately when the FIRST charge is rejected (no payment history)', async () => {
+    // Uso justo: sin ningún cobro aprobado previo (sin tarjeta persistida), el
+    // rechazo del primer débito no otorga gracia — corta el acceso de inmediato.
+    await db.delete(tenantPaymentMethods).where(eq(tenantPaymentMethods.tenantId, tenantId));
+    await setTenant({
+      plan: 'active',
+      subscriptionStatus: 'active',
+      mpSubscriptionId: MP_SUB_ID,
+      active: true,
+      pastDueAt: null,
+    });
+    mp.paymentStatus = 'rejected';
+
+    const res = await webhook({ type: 'subscription_authorized_payment', data: { id: 'ap-first-fail' } }, 'ap-first-fail');
+    expect(res.statusCode).toBe(200);
+
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+    expect(t!.subscriptionStatus).toBe('past_due');
+    expect(t!.active).toBe(false);
+    expect(t!.pastDueAt).toBeNull();
   });
 });
