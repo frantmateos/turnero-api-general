@@ -50,14 +50,21 @@ interface ReminderWork {
 // pasó y todavía no tienen mensaje. Mismo patrón que el job de email: iteración
 // de tenants por tandas + claim atómico antes de enviar.
 export async function runWhatsappReminder(): Promise<void> {
-  if (!isWhatsAppConfigured()) return; // feature apagada a nivel plataforma
+  if (!isWhatsAppConfigured()) {
+    // warn y no silencio: sin esto, un token faltante en prod pasaría
+    // desapercibido (el motor "corre" pero nunca envía nada).
+    log.warn('WhatsApp sin configurar (WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID): motor apagado');
+    return;
+  }
 
   const activeTenants = await db
     .select({ schemaName: tenants.schemaName })
     .from(tenants)
     .where(eq(tenants.active, true));
 
+  log.info({ tenants: activeTenants.length }, 'Motor de recordatorios WhatsApp iniciado');
   let totalSent = 0;
+  let enabledTenants = 0;
   let limitReached = false;
 
   outer: for (let i = 0; i < activeTenants.length; i += TENANT_CONCURRENCY) {
@@ -65,7 +72,8 @@ export async function runWhatsappReminder(): Promise<void> {
     const results = await Promise.allSettled(batch.map((t) => processTenant(t.schemaName)));
     for (const [idx, r] of results.entries()) {
       if (r.status === 'fulfilled') {
-        totalSent += r.value;
+        if (r.value >= 0) totalSent += r.value;
+        if (r.value !== TENANT_DISABLED) enabledTenants += 1;
       } else if (r.reason instanceof DailyLimitReached) {
         limitReached = true;
         break outer;
@@ -80,16 +88,25 @@ export async function runWhatsappReminder(): Promise<void> {
       { sent: totalSent, limit: config.whatsappDailyLimit },
       'Cupo diario de WhatsApp agotado: lo pendiente se retoma en la próxima corrida con cupo',
     );
-  } else if (totalSent > 0) {
-    log.info({ sent: totalSent }, 'Recordatorios por WhatsApp enviados');
+  } else {
+    // Siempre se logea el cierre: "0 enviados con 0 tenants habilitados" es un
+    // diagnóstico, no ruido (ej.: nadie activó el toggle todavía).
+    log.info(
+      { sent: totalSent, enabledTenants },
+      'Motor de recordatorios WhatsApp completado',
+    );
   }
 }
+
+// Sentinela: distingue "tenant deshabilitado" de "habilitado con 0 envíos"
+// para el contador del log de cierre.
+const TENANT_DISABLED = -1;
 
 async function processTenant(schemaName: string): Promise<number> {
   const { client } = getTenantPool(schemaName);
 
   const settings = await getWhatsappReminderSettings(client);
-  if (!settings.enabled || settings.offsets.length === 0) return 0;
+  if (!settings.enabled || settings.offsets.length === 0) return TENANT_DISABLED;
 
   const candidates = await findCandidateAppointments(client, Math.max(...settings.offsets));
   if (candidates.length === 0) return 0;
