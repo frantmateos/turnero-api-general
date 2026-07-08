@@ -71,6 +71,20 @@
       "when": 1783288700048,
       "tag": "0009_flaky_nitro",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1783459528505,
+      "tag": "0010_faulty_zemo",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1783471213891,
+      "tag": "0011_late_mentallo",
+      "breakpoints": true
     }
   ]
 }

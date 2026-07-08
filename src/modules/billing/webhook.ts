@@ -8,17 +8,21 @@ import type {
 import { config, isProd } from '../../config/index.js';
 import { invalidateTenantCache } from '../../lib/tenant.js';
 import { db } from '../../db/index.js';
-import { tenants } from '../../db/global/schema.js';
+import { tenants, mpWebhookEvents, type Tenant } from '../../db/global/schema.js';
 import { eq } from 'drizzle-orm';
 import {
   getSubscription,
   getAuthorizedPayment,
   getPayment,
+  cancelSubscription,
   type MpAuthorizedPayment,
   type MpPreapprovalStatus,
 } from './mp.client.js';
 import {
   findTenantByMpSubscriptionId,
+  findTenantById,
+  attachSubscriptionId,
+  setSubscriptionActive,
   findTenantOwnerContact,
   findPaymentMethod,
   claimPastDueReminder,
@@ -26,13 +30,22 @@ import {
   upsertPaymentMethod,
 } from './repository.js';
 import { sendPaymentFailedEmail } from '../../lib/email.js';
+import { confirmPayment } from './payments-service.js';
 import { GRACE_DAYS } from './constants.js';
 
 interface WebhookBody {
+  id?: string | number; // id de la notificación (para dedupe)
   type?: string;
   action?: string;
   data?: { id?: string };
 }
+
+// Resultado del procesamiento de un evento, usado para decidir el patch y el
+// processing_status con el que se cierra la fila de mp_webhook_events.
+type WebhookOutcome =
+  | { kind: 'patch'; tenantId: string; patch: TenantPatch } // aplicar patch al tenant
+  | { kind: 'handled' } // el efecto ya se aplicó dentro del resolver (p. ej. promoción)
+  | { kind: 'ignored' }; // evento sin efecto (estado no terminal, sin tenant, etc.)
 
 // Cambios a aplicar al tenant según el estado de MP. `undefined` = sin cambio.
 type TenantPatch = {
@@ -188,17 +201,65 @@ async function applyTenantPatch(
   );
 }
 
+// Resuelve el tenant de un recurso de MP: primero por el id de suscripción
+// (vigente o pending en vuelo); si no matchea, fallback por external_reference
+// (= tenantId) y, si el tenant no tenía id guardado, lo adjunta (recupera una
+// suscripción creada en MP cuya escritura local se perdió). Devuelve el tenant
+// (posiblemente con mpSubscriptionId ya actualizado en memoria) o null.
+async function resolveTenantForResource(
+  subscriptionId: string,
+  externalReference: string | undefined,
+  log: FastifyBaseLogger,
+): Promise<Tenant | null> {
+  const byId = await findTenantByMpSubscriptionId(subscriptionId);
+  if (byId) return byId;
+
+  if (externalReference) {
+    const byRef = await findTenantById(externalReference);
+    if (byRef) {
+      if (!byRef.mpSubscriptionId && !byRef.mpPendingSubscriptionId) {
+        await attachSubscriptionId(byRef.id, subscriptionId);
+        log.info(
+          { tenantId: byRef.id, subscriptionId },
+          'Tenant resuelto por external_reference; id de suscripción recuperado',
+        );
+        return { ...byRef, mpSubscriptionId: subscriptionId };
+      }
+      log.info({ tenantId: byRef.id, subscriptionId }, 'Tenant resuelto por external_reference (fallback)');
+      return byRef;
+    }
+  }
+  return null;
+}
+
 // Resuelve el cambio para un evento de suscripción (preapproval): consulta el
 // estado real en MP y lo mapea. No confía en el payload del webhook.
 async function resolvePreapprovalPatch(
   dataId: string,
   log: FastifyBaseLogger,
-): Promise<{ tenantId: string; patch: TenantPatch } | null> {
+): Promise<WebhookOutcome> {
   const sub = await getSubscription(dataId);
-  const tenant = await findTenantByMpSubscriptionId(sub.id);
+  const tenant = await resolveTenantForResource(sub.id, sub.external_reference, log);
   if (!tenant) {
     log.warn({ subscriptionId: sub.id }, 'Sin tenant para la suscripción');
-    return null;
+    return { kind: 'ignored' };
+  }
+
+  // Promoción de una pending en vuelo (cambio de tarjeta / reactivación) que MP
+  // acaba de autorizar: la pending pasa a ser la suscripción vigente y se cancela
+  // la anterior. `setSubscriptionActive` fija el id nuevo y limpia mp_pending_*.
+  // La cancelación de la vieja es best-effort (el cron de conciliación la retoma)
+  // para no arriesgar el acceso del tenant si esa llamada falla.
+  if (sub.status === 'authorized' && tenant.mpPendingSubscriptionId === sub.id) {
+    const oldId = tenant.mpSubscriptionId;
+    await setSubscriptionActive(tenant.id, sub.id);
+    if (oldId && oldId !== sub.id) {
+      void cancelSubscription(oldId).catch((err) =>
+        log.warn({ err, tenantId: tenant.id, oldId }, 'No se pudo cancelar la suscripción anterior tras promover la pending'),
+      );
+    }
+    log.info({ tenantId: tenant.id, subscriptionId: sub.id }, 'Pending promovida a suscripción activa por webhook');
+    return { kind: 'handled' };
   }
 
   // Cancelación a fin de período: nosotros cancelamos la preapproval en MP a
@@ -216,15 +277,15 @@ async function resolvePreapprovalPatch(
       { tenantId: tenant.id, subscriptionEndsAt: tenant.subscriptionEndsAt.toISOString() },
       'Evento cancelled ignorado: cancelación a fin de período con acceso vigente',
     );
-    return null;
+    return { kind: 'ignored' };
   }
 
   const patch = patchForStatus(sub.status);
   if (!patch) {
     log.warn({ status: sub.status, tenantId: tenant.id }, 'Estado de MP no manejado');
-    return null;
+    return { kind: 'ignored' };
   }
-  return { tenantId: tenant.id, patch };
+  return { kind: 'patch', tenantId: tenant.id, patch };
 }
 
 // Resuelve el cambio para un cobro recurrente (authorized_payment): consulta el
@@ -232,19 +293,19 @@ async function resolvePreapprovalPatch(
 async function resolveRecurringPaymentPatch(
   dataId: string,
   log: FastifyBaseLogger,
-): Promise<{ tenantId: string; patch: TenantPatch } | null> {
+): Promise<WebhookOutcome> {
   const ap = await getAuthorizedPayment(dataId);
   if (!ap.preapproval_id) {
     log.error({ authorizedPaymentId: ap.id }, 'authorized_payment sin preapproval_id');
-    return null;
+    return { kind: 'ignored' };
   }
-  const tenant = await findTenantByMpSubscriptionId(ap.preapproval_id);
+  const tenant = await resolveTenantForResource(ap.preapproval_id, ap.external_reference, log);
   if (!tenant) {
     log.warn({ subscriptionId: ap.preapproval_id }, 'Sin tenant para la suscripción');
-    return null;
+    return { kind: 'ignored' };
   }
   const patch = patchForRecurringPayment(ap, tenant);
-  if (!patch) return null; // estado de pago no terminal: sin cambios
+  if (!patch) return { kind: 'ignored' }; // estado de pago no terminal: sin cambios
 
   // En el flujo redirect nunca vemos la tarjeta: la recuperamos del pago
   // confirmado para mostrarle al cliente con qué tarjeta se cobra. Fire-and-
@@ -267,6 +328,7 @@ async function resolveRecurringPaymentPatch(
         'Primer débito rechazado sin pagos previos: suspensión inmediata (sin gracia)',
       );
       return {
+        kind: 'patch',
         tenantId: tenant.id,
         patch: {
           plan: 'past_due',
@@ -282,7 +344,7 @@ async function resolveRecurringPaymentPatch(
     void notifyPaymentFailed(tenant.id, log);
   }
 
-  return { tenantId: tenant.id, patch };
+  return { kind: 'patch', tenantId: tenant.id, patch };
 }
 
 // Envía el email inmediato de pago rechazado, reclamándolo primero para no
@@ -326,48 +388,158 @@ async function persistCardFromPayment(
   }
 }
 
+// Detecta una violación de unique constraint de Postgres (código 23505), que es
+// como se manifiesta un evento duplicado contra el índice de dedupe. Drizzle
+// puede envolver el PostgresError, así que revisamos el error y su `cause`.
+function isUniqueViolation(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur != null; depth += 1) {
+    if (typeof cur === 'object' && 'code' in cur && (cur as { code?: unknown }).code === '23505') {
+      return true;
+    }
+    cur = typeof cur === 'object' && 'cause' in cur ? (cur as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
+// Persiste la notificación cruda en mp_webhook_events (auditoría + dedupe).
+// Devuelve el id de la fila, o 'DUPLICATE' si ya la habíamos procesado (choca
+// con el índice único (topic, resource_id, mp_event_id)). Para eventos con firma
+// inválida forzamos mp_event_id=null: quedan logueados pero NO ocupan el slot de
+// dedupe, para que un atacante sin el secreto no pueda pre-insertar un id y
+// bloquear el evento legítimo.
+async function recordEvent(input: {
+  mpEventId: string | null;
+  topic: string | undefined;
+  resourceId: string | undefined;
+  signatureValid: boolean;
+  payload: unknown;
+  processingStatus: string;
+}): Promise<string | 'DUPLICATE'> {
+  try {
+    const [row] = await db
+      .insert(mpWebhookEvents)
+      .values({
+        mpEventId: input.signatureValid ? input.mpEventId : null,
+        topic: input.topic ?? null,
+        resourceId: input.resourceId ?? null,
+        signatureValid: input.signatureValid,
+        payload: input.payload,
+        processingStatus: input.processingStatus,
+      })
+      .returning({ id: mpWebhookEvents.id });
+    return row!.id;
+  } catch (err) {
+    if (isUniqueViolation(err)) return 'DUPLICATE';
+    throw err;
+  }
+}
+
+// Cierra la fila del evento con un estado TERMINAL (processed/ignored): la fila
+// conserva su mp_event_id y por lo tanto ocupa el slot de dedupe, así el
+// reintento de MP se corta con 200 sin reprocesar. Best-effort.
+async function markEvent(
+  eventRowId: string,
+  status: 'processed' | 'ignored',
+  errorDetail?: string,
+): Promise<void> {
+  await db
+    .update(mpWebhookEvents)
+    .set({ processingStatus: status, errorDetail: errorDetail ?? null })
+    .where(eq(mpWebhookEvents.id, eventRowId))
+    .catch(() => {});
+}
+
+// Marca el evento como fallido y LIBERA el slot de dedupe (mp_event_id=null): el
+// fallo fue transitorio y respondemos 500, así que el reintento de MP (mismo
+// mp_event_id) debe poder insertarse de nuevo y reprocesarse. Sin liberar el
+// slot, el reintento chocaría con el índice único y se cortaría con 200,
+// perdiendo el evento para siempre. Best-effort.
+async function releaseEvent(eventRowId: string, errorDetail: string): Promise<void> {
+  await db
+    .update(mpWebhookEvents)
+    .set({ processingStatus: 'failed', errorDetail, mpEventId: null })
+    .where(eq(mpWebhookEvents.id, eventRowId))
+    .catch(() => {});
+}
+
 async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
   const log = req.log.child({ module: 'mp-webhook' });
+  const query = req.query as Record<string, string | undefined>;
+  const body = (req.body ?? {}) as WebhookBody;
+  // data.id puede venir por query (?data.id=) o en el body.
+  const dataId = query['data.id'] ?? body.data?.id;
+  // id de la notificación (para dedupe): por query (?id=) o en el body.
+  const mpEventId = query['id'] ?? (body.id != null ? String(body.id) : null);
+  const signatureValid = isValidSignature(req, dataId, log);
+
+  // Log crudo + dedupe. Si es un reintento ya procesado, cortamos con 200.
+  let eventRowId: string;
   try {
-    const query = req.query as Record<string, string | undefined>;
-    const body = (req.body ?? {}) as WebhookBody;
-    // data.id puede venir por query (?data.id=) o en el body.
-    const dataId = query['data.id'] ?? body.data?.id;
-
-    if (!isValidSignature(req, dataId, log)) {
-      log.warn('Firma inválida, ausente o vencida: evento rechazado');
-      return reply.status(401).send({ received: false });
-    }
-
-    if (!dataId) {
-      log.warn('Evento sin data.id: ignorado');
+    const recorded = await recordEvent({
+      mpEventId,
+      topic: body.type,
+      resourceId: dataId,
+      signatureValid,
+      payload: body,
+      processingStatus: signatureValid ? 'received' : 'ignored',
+    });
+    if (recorded === 'DUPLICATE') {
+      log.info({ topic: body.type, resourceId: dataId }, 'Evento duplicado: ya procesado, ignorado');
       return reply.status(200).send({ received: true });
     }
+    eventRowId = recorded;
+  } catch (err) {
+    // No pudimos ni registrar el evento (DB caída): 500 para que MP reintente.
+    log.error({ err, type: body.type }, 'No se pudo registrar el evento de webhook: MP reintentará');
+    return reply.status(500).send({ received: false });
+  }
 
+  if (!signatureValid) {
+    log.warn('Firma inválida, ausente o vencida: evento rechazado');
+    return reply.status(401).send({ received: false });
+  }
+
+  if (!dataId) {
+    log.warn('Evento sin data.id: ignorado');
+    await markEvent(eventRowId, 'ignored');
+    return reply.status(200).send({ received: true });
+  }
+
+  try {
     // No confiamos en el payload: consultamos el recurso real en MP según el tipo.
-    let resolved: { tenantId: string; patch: TenantPatch } | null;
+    let outcome: WebhookOutcome;
     switch (body.type) {
       case 'subscription_preapproval':
-        resolved = await resolvePreapprovalPatch(dataId, log);
+        outcome = await resolvePreapprovalPatch(dataId, log);
         break;
       case 'subscription_authorized_payment':
-        resolved = await resolveRecurringPaymentPatch(dataId, log);
+        outcome = await resolveRecurringPaymentPatch(dataId, log);
         break;
+      case 'payment':
+        // Modelo "cobro propio" (Payments API): confirma 3DS/async. Aplica el
+        // estado internamente; no devuelve patch.
+        await confirmPayment(dataId, log);
+        await markEvent(eventRowId, 'processed');
+        return reply.status(200).send({ received: true });
       default:
+        await markEvent(eventRowId, 'ignored');
         return reply.status(200).send({ received: true });
     }
 
-    if (resolved) {
+    if (outcome.kind === 'patch') {
       // Idempotente: el patch fija valores absolutos derivados del estado actual.
-      await applyTenantPatch(resolved.tenantId, resolved.patch, log);
+      await applyTenantPatch(outcome.tenantId, outcome.patch, log);
     }
+    await markEvent(eventRowId, outcome.kind === 'ignored' ? 'ignored' : 'processed');
     return reply.status(200).send({ received: true });
   } catch (err) {
     // 500 para que MP reintente: un fallo transitorio (API de MP caída, DB)
-    // no debe perder el evento — un `cancelled` perdido dejaría al tenant
-    // activo para siempre. Los patches son idempotentes, reintentar es seguro.
-    const body = (req.body ?? {}) as WebhookBody;
+    // no debe perder el evento — un `cancelled` perdido dejaría al tenant activo
+    // para siempre. `releaseEvent` libera el slot de dedupe para que el reintento
+    // se reprocese; los patches son idempotentes, así que reintentar es seguro.
     log.error({ err, type: body.type }, 'Error procesando webhook: MP reintentará');
+    await releaseEvent(eventRowId, err instanceof Error ? err.message : String(err));
     return reply.status(500).send({ received: false });
   }
 }

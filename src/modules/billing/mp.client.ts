@@ -27,6 +27,13 @@ export interface MpPreapproval {
   id: string;
   status: MpPreapprovalStatus;
   payer_email?: string;
+  // URL del checkout hosteado de MP al que se redirige al pagador cuando la
+  // preapproval se crea en `pending` sin card_token. El pagador carga la
+  // tarjeta en el sitio de MP (la app nunca la ve). Doc: "Subscriptions without
+  // associated plan / pending payments".
+  init_point?: string;
+  // También expuesto en referencia y en el flujo del sandbox.
+  external_reference?: string;
   // Fecha del próximo cobro programado = fin del período ya pagado. Se usa para
   // conservar el acceso hasta esa fecha cuando el tenant cancela.
   next_payment_date?: string;
@@ -45,6 +52,7 @@ export interface MpPreapproval {
 export interface MpAuthorizedPayment {
   id: string;
   preapproval_id?: string;
+  external_reference?: string;
   status?: string; // scheduled | processed | recycling | cancelled
   payment?: { id?: number; status?: string; status_detail?: string };
   [key: string]: unknown;
@@ -84,22 +92,10 @@ function extractMpMessage(body: string): string | undefined {
   }
 }
 
-interface MpFetchOptions {
-  // Operaciones que asocian una tarjeta (crear/actualizar preapproval con
-  // card_token_id): un 4xx de MP casi siempre es la tarjeta (rechazada, token
-  // vencido, datos inválidos) → lo exponemos como 402 CARD_REJECTED accionable
-  // para el usuario, en vez del 502 genérico.
-  cardErrorAs402?: boolean;
-}
-
 // Wrapper de fetch hacia la API de MP. Resuelve el token desde el entorno,
 // agrega headers de auth y normaliza los errores a un AppError interno,
 // logueando el mensaje de MP para diagnóstico.
-async function mpFetch<T>(
-  path: string,
-  init: RequestInit = {},
-  opts: MpFetchOptions = {},
-): Promise<T> {
+async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = config.mpAccessToken;
   if (!token) {
     throw new AppError(500, 'MP_NOT_CONFIGURED', 'MercadoPago no está configurado');
@@ -135,78 +131,60 @@ async function mpFetch<T>(
     } else {
       log.warn(meta, 'Respuesta no-ok de MercadoPago');
     }
-    // Solo los 4xx que realmente hablan de la tarjeta/datos (400/402/422).
-    // Un 401/403 acá es un problema de credenciales nuestras (token vencido o
-    // rotado), no del pagador: debe salir como MP_API_ERROR para diagnosticarlo,
-    // no como "tarjeta rechazada".
-    if (opts.cardErrorAs402 && [400, 402, 422].includes(res.status)) {
-      throw new AppError(
-        402,
-        'CARD_REJECTED',
-        'La tarjeta fue rechazada. Verificá los datos o probá con otra tarjeta.',
-      );
-    }
     throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
   }
 
   return (await res.json()) as T;
 }
 
-// Crea una suscripción (preapproval) autorizada a partir de un card token
-// generado in-page por el Brick: el débito recurrente queda asociado a esa
-// tarjeta, sin cuenta de MercadoPago ni login del pagador. MP hace un cargo de
-// verificación y devuelve `authorized` (o `pending` si sigue procesando); la
-// confirmación definitiva de cada cobro llega por webhook. `payer_email` es
-// referencia del pagador, no exige cuenta de MP con ese email.
-export async function createSubscription(
+// Crea una suscripción (preapproval) en `pending` SIN card_token y devuelve el
+// `init_point`: el pagador se redirige al checkout hosteado de MercadoPago y
+// carga la tarjeta allá (la app nunca ve ni un token de tarjeta). Esto evita el
+// rechazo sistemático del antifraude que sufre la autorización server-to-server
+// con card_token. El débito recurrente (auto_recurring mensual) queda asociado a
+// la tarjeta que el pagador cargue en MP; cada cobro se confirma por webhook.
+//
+// `payer_email` es OBLIGATORIO y MP exige que el email con el que el pagador
+// complete el checkout (logueado o como invitado) coincida exactamente con este
+// valor; si no coincide, MP cancela. Por eso el email lo indica el propio
+// pagador (puede diferir del email de su cuenta Kangu).
+//
+// Doc oficial (verificado):
+//   https://www.mercadopago.com.ar/developers/en/reference/subscriptions/_preapproval/post
+//   https://www.mercadopago.com.br/developers/en/docs/subscriptions/integration-configuration/subscription-no-associated-plan/pending-payments
+export async function createPendingSubscription(
   tenantId: string,
   payerEmail: string,
-  cardTokenId: string,
-): Promise<{ subscriptionId: string; status: MpPreapprovalStatus }> {
-  const sub = await mpFetch<MpPreapproval>(
-    '/preapproval',
-    {
-      method: 'POST',
-      // Clave de idempotencia única por intento: evita preapprovals duplicadas si
-      // la request se reintenta (timeout/red). Solo aplica a esta creación.
-      headers: { 'X-Idempotency-Key': randomUUID() },
-      body: JSON.stringify({
-        reason: 'Kangu - Plan mensual',
-        auto_recurring: {
-          frequency: 1,
-          frequency_type: 'months',
-          transaction_amount: PLAN_AMOUNT_ARS,
-          currency_id: 'ARS',
-        },
-        back_url: `${config.appUrl}/${tenantId}/settings/billing`,
-        payer_email: payerEmail,
-        external_reference: tenantId,
-        card_token_id: cardTokenId,
-        status: 'authorized',
-      }),
-    },
-    { cardErrorAs402: true },
-  );
+): Promise<{ subscriptionId: string; initPoint: string; status: MpPreapprovalStatus }> {
+  const sub = await mpFetch<MpPreapproval>('/preapproval', {
+    method: 'POST',
+    // Clave de idempotencia única por intento: evita preapprovals duplicadas si
+    // la request se reintenta (timeout/red).
+    headers: { 'X-Idempotency-Key': randomUUID() },
+    body: JSON.stringify({
+      reason: 'Kangu - Plan mensual',
+      auto_recurring: {
+        frequency: 1,
+        frequency_type: 'months',
+        transaction_amount: PLAN_AMOUNT_ARS,
+        currency_id: 'ARS',
+      },
+      back_url: `${config.appUrl}/${tenantId}/settings/billing?from=mp`,
+      payer_email: payerEmail,
+      external_reference: tenantId,
+      status: 'pending',
+      // Sin card_token_id: el medio de pago se define en el checkout hosteado.
+    }),
+  });
 
-  return { subscriptionId: sub.id, status: sub.status };
-}
+  if (!sub.init_point) {
+    // Sin init_point no hay a dónde redirigir al pagador: es un error de
+    // integración (o de la respuesta de MP), no un rechazo de tarjeta.
+    log.error({ subscriptionId: sub.id, op: '/preapproval' }, 'MP no devolvió init_point en la preapproval pending');
+    throw new AppError(502, 'MP_API_ERROR', 'Error comunicándose con MercadoPago');
+  }
 
-// Actualiza la tarjeta de una suscripción existente (y la re-autoriza si estaba
-// past_due/paused). Reutiliza la MISMA preapproval: MP reintenta los cobros
-// pendientes con la tarjeta nueva, y no quedan suscripciones huérfanas.
-export async function updateSubscriptionCard(
-  mpSubscriptionId: string,
-  cardTokenId: string,
-): Promise<{ id: string; status: MpPreapprovalStatus }> {
-  const sub = await mpFetch<MpPreapproval>(
-    `/preapproval/${mpSubscriptionId}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ card_token_id: cardTokenId, status: 'authorized' }),
-    },
-    { cardErrorAs402: true },
-  );
-  return { id: sub.id, status: sub.status };
+  return { subscriptionId: sub.id, initPoint: sub.init_point, status: sub.status };
 }
 
 // Consulta el estado actual de una suscripción en MP.
