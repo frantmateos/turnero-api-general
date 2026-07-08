@@ -288,6 +288,17 @@ export async function recordCharge(input: {
   return rows.length > 0;
 }
 
+// Estado actual de un cobro por su payment id (para que el webhook no re-aplique
+// la máquina de estados sobre un cobro ya resuelto sincrónicamente).
+export async function findChargeStatusByPaymentId(mpPaymentId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ status: billingCharges.status })
+    .from(billingCharges)
+    .where(eq(billingCharges.mpPaymentId, mpPaymentId))
+    .limit(1);
+  return row?.status ?? null;
+}
+
 // Actualiza el estado de un cobro por su payment id (confirmación asíncrona del
 // webhook: in_process → approved/rejected).
 export async function updateChargeByPaymentId(
@@ -301,14 +312,18 @@ export async function updateChargeByPaymentId(
     .where(eq(billingCharges.mpPaymentId, mpPaymentId));
 }
 
-// Tenants a cobrar hoy: con próximo cobro vencido, tarjeta guardada, y estado
-// activo o en mora (los past_due se reintentan hasta que la gracia los corte).
+// Tenants a cobrar hoy: con próximo cobro vencido, tarjeta guardada, y con acceso
+// vigente (active=true) — durante la gracia se reintenta; una vez que
+// past-due-enforcement corta el acceso (active=false), DEJAMOS de cobrar: la
+// recuperación pasa a ser manual (el tenant cambia la tarjeta → cobro inmediato),
+// para no debitar indefinidamente una cuenta ya bloqueada.
 export async function findDueForCharge(now: Date, limit = 500): Promise<Tenant[]> {
   return db
     .select()
     .from(tenants)
     .where(
       and(
+        eq(tenants.active, true),
         isNotNull(tenants.nextChargeAt),
         lte(tenants.nextChargeAt, now),
         isNotNull(tenants.mpCustomerId),

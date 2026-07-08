@@ -20,6 +20,7 @@ import {
   setCardRefs,
   recordCharge,
   updateChargeByPaymentId,
+  findChargeStatusByPaymentId,
   findTenantById,
   upsertPaymentMethod,
 } from './repository.js';
@@ -130,7 +131,18 @@ export async function confirmPayment(paymentId: string, log: FastifyBaseLogger):
   }
 
   const result = normalizeChargeResult(payment);
+
+  // Idempotencia: si el cobro ya quedó en un estado terminal (resuelto
+  // sincrónicamente en el alta/cron, o por un webhook previo), el webhook es
+  // redundante → solo refrescamos la fila y NO re-aplicamos la máquina de estados
+  // (evita, p. ej., empujar next_charge_at otro mes). Solo actuamos ante una
+  // transición real (in_process → approved/rejected).
+  const prevStatus = await findChargeStatusByPaymentId(String(payment.id));
   await updateChargeByPaymentId(String(payment.id), result.status, result.statusDetail);
+  if (prevStatus === 'approved' || prevStatus === 'rejected') {
+    log.info({ tenantId, paymentId, prevStatus }, 'Pago ya resuelto: webhook idempotente, sin cambios');
+    return;
+  }
 
   const now = new Date();
   if (result.status === 'approved') {

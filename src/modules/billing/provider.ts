@@ -133,6 +133,7 @@ export const mpPaymentsProvider: BillingProvider = {
       idempotencyKey: input.idempotencyKey,
       deviceId: input.deviceId,
       enable3ds: true,
+      externalReference: input.tenantId,
       metadata: { tenant_id: input.tenantId, kind: 'initial' },
     });
 
@@ -156,6 +157,7 @@ export const mpPaymentsProvider: BillingProvider = {
       identification: input.identification,
       idempotencyKey: input.idempotencyKey,
       enable3ds: false,
+      externalReference: input.tenantId,
       metadata: { tenant_id: input.tenantId, kind: 'recurring' },
     });
     return toChargeResult(payment);

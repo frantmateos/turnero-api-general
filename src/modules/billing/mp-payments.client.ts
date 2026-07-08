@@ -206,6 +206,8 @@ export interface CreatePaymentInput {
   deviceId?: string;
   // Habilita 3DS (solo primer cobro CIT; los MIT están exentos).
   enable3ds?: boolean;
+  // Referencia externa (tenantId) — para conciliación/reporte y checklist de MP.
+  externalReference?: string;
   // Para reconciliación (tenantId, período).
   metadata?: Record<string, unknown>;
 }
@@ -221,6 +223,10 @@ export async function createPayment(input: CreatePaymentInput): Promise<MpPaymen
     installments: 1,
     description: input.description,
     binary_mode: false,
+    // Aparece en el resumen de la tarjeta del pagador → menos disputas
+    // "no reconozco este cargo".
+    statement_descriptor: 'KANGU',
+    ...(input.externalReference ? { external_reference: input.externalReference } : {}),
     payer: {
       type: 'customer',
       id: input.customerId,
@@ -232,6 +238,8 @@ export async function createPayment(input: CreatePaymentInput): Promise<MpPaymen
         {
           id: 'kangu-plan',
           title: 'Kangu - Plan mensual',
+          description: 'Suscripción mensual a Kangu',
+          category_id: 'services',
           quantity: 1,
           unit_price: input.amount,
         },

@@ -37,8 +37,11 @@ import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
     // Detrás del proxy de Railway/Cloudflare: sin esto req.ip es la IP del
-    // proxy y todos los clientes comparten los buckets del rate limit.
-    trustProxy: true,
+    // proxy y todos los clientes comparten los buckets del rate limit. Usamos un
+    // número ACOTADO de hops (no `true`): con `true`, el X-Forwarded-For es
+    // client-controlled y un atacante rota su IP para saltear el rate limit de
+    // card-testing. Ver config.trustedProxyHops (Railway=1, +Cloudflare=2).
+    trustProxy: config.trustedProxyHops,
     // En test desactivamos el logging; fuera de test usamos la instancia Pino
     // compartida (misma config/redacts que los jobs y el resto del código).
     // Cast a FastifyBaseLogger: pasar la instancia pino concreta haría que

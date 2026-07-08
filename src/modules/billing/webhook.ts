@@ -467,10 +467,15 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
   const log = req.log.child({ module: 'mp-webhook' });
   const query = req.query as Record<string, string | undefined>;
   const body = (req.body ?? {}) as WebhookBody;
-  // data.id puede venir por query (?data.id=) o en el body.
-  const dataId = query['data.id'] ?? body.data?.id;
-  // id de la notificación (para dedupe): por query (?id=) o en el body.
-  const mpEventId = query['id'] ?? (body.id != null ? String(body.id) : null);
+  // MP manda notificaciones en dos formatos y aceptamos ambos:
+  //  - Webhooks v2: ?type=payment&data.id=X  + body { type, data:{id}, id:<notif> }
+  //  - IPN legacy:  ?topic=payment&id=X       + body vacío
+  const isIpn = query['topic'] != null;
+  const topic = isIpn ? query['topic'] : body.type ?? query['type'];
+  const dataId = isIpn ? query['id'] : query['data.id'] ?? body.data?.id;
+  // id de notificación para dedupe: en IPN no hay uno estable (query.id es el
+  // recurso), así que queda null (cae a la idempotencia por estado).
+  const mpEventId = body.id != null ? String(body.id) : isIpn ? null : query['id'] ?? null;
   const signatureValid = isValidSignature(req, dataId, log);
 
   // Log crudo + dedupe. Si es un reintento ya procesado, cortamos con 200.
@@ -478,20 +483,20 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
   try {
     const recorded = await recordEvent({
       mpEventId,
-      topic: body.type,
+      topic,
       resourceId: dataId,
       signatureValid,
       payload: body,
       processingStatus: signatureValid ? 'received' : 'ignored',
     });
     if (recorded === 'DUPLICATE') {
-      log.info({ topic: body.type, resourceId: dataId }, 'Evento duplicado: ya procesado, ignorado');
+      log.info({ topic, resourceId: dataId }, 'Evento duplicado: ya procesado, ignorado');
       return reply.status(200).send({ received: true });
     }
     eventRowId = recorded;
   } catch (err) {
     // No pudimos ni registrar el evento (DB caída): 500 para que MP reintente.
-    log.error({ err, type: body.type }, 'No se pudo registrar el evento de webhook: MP reintentará');
+    log.error({ err, topic }, 'No se pudo registrar el evento de webhook: MP reintentará');
     return reply.status(500).send({ received: false });
   }
 
@@ -509,7 +514,7 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
   try {
     // No confiamos en el payload: consultamos el recurso real en MP según el tipo.
     let outcome: WebhookOutcome;
-    switch (body.type) {
+    switch (topic) {
       case 'subscription_preapproval':
         outcome = await resolvePreapprovalPatch(dataId, log);
         break;
@@ -538,7 +543,7 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
     // no debe perder el evento — un `cancelled` perdido dejaría al tenant activo
     // para siempre. `releaseEvent` libera el slot de dedupe para que el reintento
     // se reprocese; los patches son idempotentes, así que reintentar es seguro.
-    log.error({ err, type: body.type }, 'Error procesando webhook: MP reintentará');
+    log.error({ err, topic }, 'Error procesando webhook: MP reintentará');
     await releaseEvent(eventRowId, err instanceof Error ? err.message : String(err));
     return reply.status(500).send({ received: false });
   }
