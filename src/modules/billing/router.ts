@@ -6,9 +6,10 @@ import { ErrorResponse } from '../../lib/schemas.js';
 import {
   BillingStatusResponse,
   CancelResponse,
-  SubscribeBody,
-  SubscribeResponse,
-  UpdatePaymentMethodResponse,
+  ChargeBody,
+  ChargeResponse,
+  SaveCardBody,
+  SaveCardResponse,
 } from './schema.js';
 import { getStatus } from './service.js';
 import * as payments from './payments-service.js';
@@ -23,53 +24,53 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     ? { max: 100, timeWindow: '10 minutes' }
     : { max: 5, timeWindow: '10 minutes' };
 
+  // Paso 1 del alta / cambio de tarjeta: guarda la tarjeta bajo el customer.
   r.post(
-    '/billing/subscribe',
+    '/billing/card',
     {
       preHandler: billingGuard,
       config: { rateLimit: cardRateLimit },
       schema: {
-        body: SubscribeBody,
+        body: SaveCardBody,
         response: {
-          200: SubscribeResponse,
+          200: SaveCardResponse,
           400: ErrorResponse,
-          402: ErrorResponse,
           409: ErrorResponse,
           502: ErrorResponse,
         },
       },
     },
     async (req) => ({
-      data: await payments.subscribe(
+      data: await payments.saveCardStep(
         req.tenant!,
         req.user.userId,
-        { cardToken: req.body.cardToken, deviceId: req.body.deviceId, dni: req.body.dni },
+        { cardToken: req.body.cardToken },
         req.log,
       ),
     }),
   );
 
+  // Paso 2: cobra con la tarjeta guardada + CVV (alta o recuperación de mora).
   r.post(
-    '/billing/payment-method',
+    '/billing/charge',
     {
       preHandler: billingGuard,
       config: { rateLimit: cardRateLimit },
       schema: {
-        body: SubscribeBody,
+        body: ChargeBody,
         response: {
-          200: UpdatePaymentMethodResponse,
+          200: ChargeResponse,
           400: ErrorResponse,
-          402: ErrorResponse,
           409: ErrorResponse,
           502: ErrorResponse,
         },
       },
     },
     async (req) => ({
-      data: await payments.updatePaymentMethod(
+      data: await payments.chargeStep(
         req.tenant!,
         req.user.userId,
-        { cardToken: req.body.cardToken, deviceId: req.body.deviceId, dni: req.body.dni },
+        { chargeToken: req.body.chargeToken, deviceId: req.body.deviceId, dni: req.body.dni },
         req.log,
       ),
     }),

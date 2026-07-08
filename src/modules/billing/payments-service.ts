@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { Tenant } from '../../db/global/schema.js';
 import { config } from '../../config/index.js';
-import { AppError, Errors } from '../../lib/errors.js';
+import { Errors } from '../../lib/errors.js';
 import { sendPaymentFailedEmail } from '../../lib/email.js';
 import { GRACE_DAYS } from './constants.js';
 import { mpPaymentsProvider, removeOldCard, normalizeChargeResult, type ChargeResult } from './provider.js';
@@ -191,18 +191,57 @@ export async function chargeDueTenant(tenant: Tenant, log: FastifyBaseLogger): P
   }
 }
 
-// Alta (primer cobro, CIT): guarda la tarjeta en MP y cobra el primer período con
-// enriquecimiento (device_id + DNI + additional_info). El resultado define el
-// acceso: aprobado → activo; en proceso (3DS) → pendiente + URL de challenge;
-// rechazado → sin acceso (402 accionable, sin gracia por ser el primer cobro).
-export async function subscribe(
+// Paso 1 del alta y del cambio de tarjeta: guarda (o reemplaza) la tarjeta bajo el
+// customer del pagador y persiste las referencias. Devuelve el cardId para que el
+// front genere el token de cobro (tarjeta guardada + CVV) del paso 2, y un flag
+// chargeRequired que indica si hace falta cobrar (alta o recuperación de mora) o
+// si alcanza con reemplazar la tarjeta (tenant activo cambiando de medio de pago).
+export async function saveCardStep(
   tenant: Tenant,
   userId: string,
-  input: { cardToken: string; deviceId?: string; dni?: string },
+  input: { cardToken: string },
   log: FastifyBaseLogger,
-): Promise<{ status: 'active' | 'pending'; paymentId: string | null; threeDsUrl?: string | null }> {
+): Promise<{ cardId: string; chargeRequired: boolean }> {
+  const contact = await findUserContact(userId);
+  if (!contact || !isValidEmail(contact.email)) {
+    throw Errors.badRequest('Tu cuenta no tiene un email válido para procesar el pago', 'INVALID_PAYER_EMAIL');
+  }
+
+  const oldCardId = tenant.mpCardId;
+  const prepared = await mpPaymentsProvider.prepareCard({
+    email: contact.email,
+    cardToken: input.cardToken,
+  });
+  await setCardRefs(tenant.id, prepared.customerId, prepared.cardId);
+  await upsertPaymentMethod(tenant.id, prepared.cardInfo);
+  if (oldCardId && oldCardId !== prepared.cardId) {
+    void removeOldCard(prepared.customerId, oldCardId).catch((err) =>
+      log.warn({ err, tenantId: tenant.id }, 'No se pudo borrar la tarjeta anterior'),
+    );
+  }
+
+  // Un tenant activo que cambia de tarjeta no necesita cobro; el resto (alta,
+  // mora, cancelado que revive) sí, para (re)activar el acceso.
+  const chargeRequired = tenant.subscriptionStatus !== 'active';
+  log.info({ tenantId: tenant.id, chargeRequired }, 'Tarjeta guardada');
+  return { cardId: prepared.cardId, chargeRequired };
+}
+
+// Paso 2: cobra con la tarjeta guardada + CVV (tokenB). Cubre el alta (activa el
+// acceso) y la recuperación de un tenant en mora. Requiere haber guardado la
+// tarjeta antes (saveCardStep). Un cobro rechazado NO es un error de la API: se
+// refleja en el `status` (el front muestra el mensaje y ofrece reintentar).
+export async function chargeStep(
+  tenant: Tenant,
+  userId: string,
+  input: { chargeToken: string; deviceId?: string; dni?: string },
+  log: FastifyBaseLogger,
+): Promise<{ status: 'active' | 'pending' | 'rejected'; recovered: boolean; threeDsUrl?: string | null }> {
   if (tenant.subscriptionStatus === 'active') {
     throw Errors.conflict('El consultorio ya tiene una suscripción activa', 'ALREADY_SUBSCRIBED');
+  }
+  if (!tenant.mpCustomerId || !tenant.mpCardId) {
+    throw Errors.badRequest('Primero cargá una tarjeta', 'NO_CARD_ON_FILE');
   }
   const contact = await findUserContact(userId);
   if (!contact || !isValidEmail(contact.email)) {
@@ -211,24 +250,39 @@ export async function subscribe(
 
   const amount = config.mpPlanAmountArs;
   const now = new Date();
-  const idempotencyKey = `alta:${tenant.id}:${now.getTime()}`;
+  const isRecovery = tenant.subscriptionStatus === 'past_due';
+  const idempotencyKey = isRecovery
+    ? `recover:${tenant.id}:${now.getTime()}`
+    : `alta:${tenant.id}:${now.getTime()}`;
 
-  const result = await mpPaymentsProvider.createSubscription({
+  const result = await mpPaymentsProvider.chargeCit({
     tenantId: tenant.id,
+    customerId: tenant.mpCustomerId,
     email: contact.email,
-    cardToken: input.cardToken,
+    chargeToken: input.chargeToken,
     amount,
     deviceId: input.deviceId,
     identification: input.dni ? { type: 'DNI', number: input.dni } : undefined,
     payerFirstName: contact.firstName,
     payerLastName: contact.lastName,
     idempotencyKey,
+    metadataKind: isRecovery ? 'recurring' : 'initial',
   });
 
-  // La tarjeta queda guardada en MP pase lo que pase con el cobro (permite
-  // reintentar sin volver a cargarla). Guardamos refs + datos no sensibles.
-  await setCardRefs(tenant.id, result.customerId, result.cardId);
-  await upsertPaymentMethod(tenant.id, result.cardInfo);
+  // Recuperación de mora: la máquina de estados recurrente decide (approved →
+  // extiende +1 mes y reactiva; rejected → sigue en mora + dunning). Idempotente.
+  if (isRecovery) {
+    const dueAt = tenant.nextChargeAt ?? now;
+    await applyRecurringResult(tenant, result, dueAt, idempotencyKey, log);
+    return {
+      status:
+        result.status === 'approved' ? 'active' : result.status === 'in_process' ? 'pending' : 'rejected',
+      recovered: result.status === 'approved',
+      threeDsUrl: result.threeDsUrl,
+    };
+  }
+
+  // Alta: registrar el cobro y aplicar el resultado.
   await recordCharge({
     tenantId: tenant.id,
     mpPaymentId: result.paymentId,
@@ -239,23 +293,17 @@ export async function subscribe(
     kind: 'initial',
     idempotencyKey,
   });
-
   if (result.status === 'approved') {
     await applyTenantChargePatch(tenant.id, approvedDecision(now, null).patch);
     log.info({ tenantId: tenant.id, paymentId: result.paymentId }, 'Alta cobrada y activada');
-    return { status: 'active', paymentId: result.paymentId };
+    return { status: 'active', recovered: false };
   }
   if (result.status === 'in_process') {
-    // 3DS / asíncrono: el webhook confirma. El front muestra el challenge si hay URL.
-    log.info({ tenantId: tenant.id, paymentId: result.paymentId }, 'Alta en proceso (3DS/async)');
-    return { status: 'pending', paymentId: result.paymentId, threeDsUrl: result.threeDsUrl };
+    log.info({ tenantId: tenant.id, paymentId: result.paymentId }, 'Alta en proceso (async)');
+    return { status: 'pending', recovered: false, threeDsUrl: result.threeDsUrl };
   }
-  // Primer cobro rechazado: sin acceso, sin gracia. Error accionable para el front.
-  throw new AppError(
-    402,
-    'CARD_REJECTED',
-    'No pudimos procesar el pago con esa tarjeta. Verificá los datos o probá con otra.',
-  );
+  log.warn({ tenantId: tenant.id, statusDetail: result.statusDetail }, 'Alta rechazada');
+  return { status: 'rejected', recovered: false };
 }
 
 // Cancela la suscripción "a fin de período": deja de cobrar (nextChargeAt=null) y
@@ -305,59 +353,4 @@ export async function cancel(
   });
   log.info({ tenantId: tenant.id }, 'Suscripción cancelada (corte inmediato)');
   return { ok: true, accessUntil: null };
-}
-
-// Cambio de tarjeta: guarda la nueva bajo el customer, reemplaza la vigente y, si
-// el tenant está en mora, intenta un cobro inmediato de recuperación.
-export async function updatePaymentMethod(
-  tenant: Tenant,
-  userId: string,
-  input: { cardToken: string; deviceId?: string; dni?: string },
-  log: FastifyBaseLogger,
-): Promise<{ ok: boolean; recovered: boolean }> {
-  const contact = await findUserContact(userId);
-  if (!contact || !isValidEmail(contact.email)) {
-    throw Errors.badRequest('Tu cuenta no tiene un email válido para procesar el pago', 'INVALID_PAYER_EMAIL');
-  }
-
-  const replaced = await mpPaymentsProvider.replaceCard({
-    customerId: tenant.mpCustomerId,
-    email: contact.email,
-    cardToken: input.cardToken,
-  });
-  const oldCardId = tenant.mpCardId;
-  await setCardRefs(tenant.id, replaced.customerId, replaced.cardId);
-  await upsertPaymentMethod(tenant.id, replaced.cardInfo);
-  if (oldCardId && oldCardId !== replaced.cardId) {
-    void removeOldCard(replaced.customerId, oldCardId).catch((err) =>
-      log.warn({ err, tenantId: tenant.id }, 'No se pudo borrar la tarjeta anterior'),
-    );
-  }
-  log.info({ tenantId: tenant.id }, 'Tarjeta actualizada');
-
-  // Recuperación inmediata si estaba en mora: cobrar ya con la tarjeta nueva.
-  if (tenant.subscriptionStatus === 'past_due') {
-    const refreshed: Tenant = {
-      ...tenant,
-      mpCustomerId: replaced.customerId,
-      mpCardId: replaced.cardId,
-    };
-    const dueAt = tenant.nextChargeAt ?? new Date();
-    const idempotencyKey = `recover:${tenant.id}:${Date.now()}`;
-    try {
-      const result = await mpPaymentsProvider.chargeRecurring({
-        tenantId: tenant.id,
-        customerId: replaced.customerId,
-        cardId: replaced.cardId,
-        email: contact.email,
-        amount: config.mpPlanAmountArs,
-        idempotencyKey,
-      });
-      await applyRecurringResult(refreshed, result, dueAt, idempotencyKey, log);
-      return { ok: true, recovered: result.status === 'approved' };
-    } catch (err) {
-      log.warn({ err, tenantId: tenant.id }, 'Falló el cobro de recuperación tras el cambio de tarjeta');
-    }
-  }
-  return { ok: true, recovered: false };
 }
