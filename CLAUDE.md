@@ -7,7 +7,7 @@ Each tenant (clinic) has its own PostgreSQL schema.
 
 ## Exact stack
 - Runtime: Node.js 20
-- Framework: Fastify 4
+- Framework: Fastify 5
 - ORM: Drizzle ORM with drizzle-kit for migrations
 - DB: PostgreSQL 16
 - Auth: @fastify/jwt for tokens, bcrypt for passwords
