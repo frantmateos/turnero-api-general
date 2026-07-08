@@ -53,7 +53,8 @@ const SLUG = 'billingtest';
 const OWNER_EMAIL = 'owner@billingtest.com';
 const ADMIN_EMAIL = 'admin@billingtest.com';
 const PASSWORD = 'Test1234!';
-const CARD_BODY = { cardToken: 'tok-front', deviceId: 'dev-123', dni: '30123456' };
+const SAVE_BODY = { cardToken: 'tok-front' };
+const CHARGE_BODY = { chargeToken: 'tok-charge', deviceId: 'dev-123', dni: '30123456' };
 
 let app: FastifyInstance;
 let ownerToken: string;
@@ -140,7 +141,7 @@ describe('Billing status', () => {
   });
 });
 
-describe('Billing subscribe (alta, first charge CIT)', () => {
+describe('Billing alta (two tokens: /card save + /charge CIT)', () => {
   it('saves the card, charges, and activates on approval', async () => {
     await setTenant({
       plan: 'trial', subscriptionStatus: null, active: true,
@@ -148,7 +149,14 @@ describe('Billing subscribe (alta, first charge CIT)', () => {
     });
     mp.paymentStatus = 'approved';
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
+    // Paso 1: guardar la tarjeta.
+    const save = await reqAs(ownerToken, 'POST', billingUrl('/card'), SAVE_BODY);
+    expect(save.statusCode).toBe(200);
+    expect(save.json().data.cardId).toBe('card_test');
+    expect(save.json().data.chargeRequired).toBe(true);
+
+    // Paso 2: cobrar con la tarjeta guardada + CVV.
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/charge'), CHARGE_BODY);
     expect(res.statusCode).toBe(200);
     expect(res.json().data.status).toBe('active');
 
@@ -165,29 +173,34 @@ describe('Billing subscribe (alta, first charge CIT)', () => {
     expect(status.json().data.paymentMethod.lastFour).toBe('1234');
   });
 
-  it('returns 402 CARD_REJECTED and no access when the first charge is rejected', async () => {
+  it('returns status rejected and no access when the charge is rejected', async () => {
     await setTenant({ plan: 'expired', subscriptionStatus: null, active: false, mpCustomerId: null, mpCardId: null });
+
+    const save = await reqAs(ownerToken, 'POST', billingUrl('/card'), SAVE_BODY);
+    expect(save.statusCode).toBe(200);
+
     mp.paymentStatus = 'rejected';
     mp.statusDetail = 'cc_rejected_other_reason';
-
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
-    expect(res.statusCode).toBe(402);
-    expect(res.json().code).toBe('CARD_REJECTED');
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/charge'), CHARGE_BODY);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.status).toBe('rejected');
 
     const t = await getTenant();
     expect(t.plan).toBe('expired'); // sin acceso
     expect(t.active).toBe(false);
-    // La tarjeta igual quedó guardada para reintentar.
+    // La tarjeta quedó guardada para reintentar sin recargarla.
     expect(t.mpCardId).toBe('card_test');
   });
 
-  it('returns pending + threeDsUrl when MP requires 3DS', async () => {
+  it('returns pending + threeDsUrl when the charge stays in process', async () => {
     await setTenant({ plan: 'trial', subscriptionStatus: null, active: true, mpCustomerId: null, mpCardId: null });
+
+    await reqAs(ownerToken, 'POST', billingUrl('/card'), SAVE_BODY);
+
     mp.paymentStatus = 'in_process';
     mp.statusDetail = 'pending_challenge';
     mp.threeDsUrl = 'https://mp/3ds/challenge';
-
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/charge'), CHARGE_BODY);
     expect(res.statusCode).toBe(200);
     expect(res.json().data.status).toBe('pending');
     expect(res.json().data.threeDsUrl).toBe('https://mp/3ds/challenge');
@@ -196,16 +209,23 @@ describe('Billing subscribe (alta, first charge CIT)', () => {
     expect(t.plan).toBe('trial'); // aún sin acceso hasta que el webhook confirme
   });
 
-  it('rejects subscribing when already active', async () => {
-    await setTenant({ plan: 'active', subscriptionStatus: 'active', active: true });
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), CARD_BODY);
+  it('rejects charging when already active', async () => {
+    await setTenant({ plan: 'active', subscriptionStatus: 'active', active: true, mpCustomerId: 'cus_test', mpCardId: 'card_test' });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/charge'), CHARGE_BODY);
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe('ALREADY_SUBSCRIBED');
   });
 
+  it('returns 400 when charging without a card on file', async () => {
+    await setTenant({ plan: 'trial', subscriptionStatus: null, active: true, mpCustomerId: null, mpCardId: null });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/charge'), CHARGE_BODY);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe('NO_CARD_ON_FILE');
+  });
+
   it('returns 400 when the card token is missing', async () => {
     await setTenant({ plan: 'trial', subscriptionStatus: null, active: true });
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), { dni: '30123456' });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/card'), {});
     expect(res.statusCode).toBe(400);
   });
 });
@@ -289,7 +309,7 @@ describe('Recurring charge (cron, MIT) — state machine', () => {
   });
 });
 
-describe('Card change + recovery', () => {
+describe('Card change + recovery (two tokens)', () => {
   it('saves the new card and recovers a past_due tenant with an approved charge', async () => {
     await setTenant({
       plan: 'past_due', subscriptionStatus: 'past_due', active: true,
@@ -298,15 +318,36 @@ describe('Card change + recovery', () => {
     });
     mp.paymentStatus = 'approved';
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/payment-method'), CARD_BODY);
+    // Paso 1: guardar la tarjeta nueva (reemplaza la vieja). chargeRequired=true por mora.
+    const save = await reqAs(ownerToken, 'POST', billingUrl('/card'), SAVE_BODY);
+    expect(save.statusCode).toBe(200);
+    expect(save.json().data.chargeRequired).toBe(true);
+
+    // Paso 2: cobro de recuperación con CVV.
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/charge'), CHARGE_BODY);
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.ok).toBe(true);
+    expect(res.json().data.status).toBe('active');
     expect(res.json().data.recovered).toBe(true);
 
     const t = await getTenant();
     expect(t.mpCardId).toBe('card_test'); // tarjeta reemplazada
     expect(t.subscriptionStatus).toBe('active'); // recuperado
     expect(t.pastDueAt).toBeNull();
+  });
+
+  it('replaces the card without charging for an active tenant', async () => {
+    await setTenant({
+      plan: 'active', subscriptionStatus: 'active', active: true,
+      mpCustomerId: 'cus_test', mpCardId: 'card_old',
+      nextChargeAt: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000),
+    });
+    const save = await reqAs(ownerToken, 'POST', billingUrl('/card'), SAVE_BODY);
+    expect(save.statusCode).toBe(200);
+    expect(save.json().data.chargeRequired).toBe(false); // activo → no hay que cobrar
+
+    const t = await getTenant();
+    expect(t.mpCardId).toBe('card_test');
+    expect(t.subscriptionStatus).toBe('active');
   });
 });
 
