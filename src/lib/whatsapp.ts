@@ -35,14 +35,15 @@ export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
     metaName: 'reminder_formal',
     language: 'es_AR',
     preview:
-      'Hola {cliente}, le recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}.',
+      'Hola {cliente}, le recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}. Muchas gracias.',
     buttons: { yes: 'Sí, asistiré', no: 'No podré asistir' },
   },
   short: {
     key: 'short',
     metaName: 'reminder_short',
     language: 'es_AR',
-    preview: '{cliente}, te recordamos tu turno del {fecha} a las {hora} hs en {clinica}.',
+    preview:
+      'Recordatorio: {cliente}, tenés tu turno de {servicio} el {fecha} a las {hora} hs en {clinica}. ¡Te esperamos!',
     buttons: { yes: 'Confirmo', no: 'No puedo' },
   },
 };
