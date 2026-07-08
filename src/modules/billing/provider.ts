@@ -124,8 +124,13 @@ export const mpPaymentsProvider: BillingProvider = {
   },
 
   async chargeCit(input) {
-    // El CVV del tokenB autentica el primer cobro → sin challenge 3DS. Se envía
-    // igual el device_id + DNI + additional_info para el score antifraude.
+    // Cobro CIT (titular presente): habilitamos 3DS (`three_d_secure_mode:
+    // 'optional'`) además del CVV. Con "optional" MP solo lanza el challenge
+    // cuando su motor de riesgo lo necesita (los cobros de bajo riesgo aprueban
+    // directo, sin fricción); cuando lo lanza, la autenticación del titular es la
+    // señal antifraude más fuerte y suele dar vuelta un `cc_rejected_high_risk`.
+    // Si queda in_process + three_ds_info, el front redirige al challenge y el
+    // webhook confirma. Se envía además device_id + DNI + additional_info.
     const payment = await createPayment({
       amount: input.amount,
       token: input.chargeToken,
@@ -137,7 +142,7 @@ export const mpPaymentsProvider: BillingProvider = {
       payerLastName: input.payerLastName,
       idempotencyKey: input.idempotencyKey,
       deviceId: input.deviceId,
-      enable3ds: false,
+      enable3ds: true,
       externalReference: input.tenantId,
       metadata: { tenant_id: input.tenantId, kind: input.metadataKind ?? 'initial' },
     });
