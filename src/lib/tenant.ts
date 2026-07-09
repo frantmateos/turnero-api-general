@@ -37,29 +37,12 @@ async function lookupTenantById(id: string): Promise<Tenant | null> {
 // Exportado para uso en tenant-provisioning y seed.
 export { lookupTenantById };
 
-// Construye el error apropiado para un tenant inactivo. Diferencia el motivo
-// para que el frontend pueda mostrar pantallas específicas según el código.
-// Prioridad: trial vencido > suscripción cancelada > pago en mora > genérico.
-function inactiveTenantError(tenant: Tenant): AppError {
-  if (tenant.plan === 'trial' && tenant.trialEndsAt && tenant.trialEndsAt < new Date()) {
-    return new AppError(403, 'TRIAL_EXPIRED', 'Tu período de prueba ha vencido');
-  }
-  if (tenant.subscriptionStatus === 'canceled') {
-    return new AppError(403, 'SUBSCRIPTION_CANCELED', 'Tu suscripción fue cancelada');
-  }
-  if (tenant.subscriptionStatus === 'past_due') {
-    return new AppError(403, 'PAYMENT_PAST_DUE', 'Hay un problema con tu pago');
-  }
-  return new AppError(403, 'TENANT_INACTIVE', 'Consultorio inactivo o trial vencido');
-}
-
 // Resuelve el tenant del request y adjunta req.tenant + req.tenantDb.
 // Prioridad: params de URL (:tenantId) > tenantId del JWT.
 // Para rutas bajo /api/v1/:tenantId/..., el param de URL es siempre preferido
 // y se valida contra el JWT para prevenir acceso cross-tenant.
-// `allowInactive` omite el chequeo de tenant activo: lo usa billing para que un
-// consultorio con trial vencido o suscripción cancelada pueda re-suscribirse.
-async function attachTenant(req: FastifyRequest, allowInactive: boolean): Promise<void> {
+// El flag `active` se puede togglear manualmente para suspender un consultorio.
+async function attachTenant(req: FastifyRequest): Promise<void> {
   const paramTenantId = (req.params as Record<string, string | undefined>)?.tenantId;
 
   if (paramTenantId) {
@@ -67,8 +50,8 @@ async function attachTenant(req: FastifyRequest, allowInactive: boolean): Promis
     if (!tenant) {
       throw new AppError(404, 'TENANT_NOT_FOUND', 'Consultorio no encontrado');
     }
-    if (!tenant.active && !allowInactive) {
-      throw inactiveTenantError(tenant);
+    if (!tenant.active) {
+      throw new AppError(403, 'TENANT_INACTIVE', 'Consultorio inactivo');
     }
     if (req.user && req.user.tenantId !== tenant.id) {
       throw new AppError(403, 'CROSS_TENANT_FORBIDDEN', 'No tenés acceso a este consultorio');
@@ -84,8 +67,8 @@ async function attachTenant(req: FastifyRequest, allowInactive: boolean): Promis
     if (!tenant) {
       throw new AppError(403, 'TENANT_INACTIVE', 'Consultorio inactivo');
     }
-    if (!tenant.active && !allowInactive) {
-      throw inactiveTenantError(tenant);
+    if (!tenant.active) {
+      throw new AppError(403, 'TENANT_INACTIVE', 'Consultorio inactivo');
     }
     req.tenant = tenant;
     req.tenantDb = getTenantDb(tenant.schemaName);
@@ -98,13 +81,7 @@ async function attachTenant(req: FastifyRequest, allowInactive: boolean): Promis
 
 // preHandler estándar: exige que el tenant esté activo.
 export function resolveTenant(req: FastifyRequest, _reply: FastifyReply): Promise<void> {
-  return attachTenant(req, false);
-}
-
-// preHandler para billing: resuelve el tenant aunque esté inactivo (mantiene la
-// validación cross-tenant), permitiendo suscribirse tras un trial vencido.
-export function resolveTenantAllowInactive(req: FastifyRequest, _reply: FastifyReply): Promise<void> {
-  return attachTenant(req, true);
+  return attachTenant(req);
 }
 
 export const tenantPlugin = fp(async (fastify) => {

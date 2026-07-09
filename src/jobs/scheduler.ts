@@ -1,14 +1,6 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import { sql } from '../db/index.js';
 import { moduleLogger } from '../lib/logger.js';
-import { runTrialEnforcement } from './trial-enforcement.job.js';
-import { runTrialReminder } from './trial-reminder.job.js';
-import { runPastDueEnforcement } from './past-due-enforcement.job.js';
-import { runPastDueReminder } from './past-due-reminder.job.js';
-import { runCardExpiryReminder } from './card-expiry-reminder.job.js';
-import { runSubscriptionExpiry } from './subscription-expiry.job.js';
-import { runBillingReconciliation } from './billing-reconciliation.job.js';
-import { runBillingCharge } from './billing-charge.job.js';
 import { runRefreshTokenPurge } from './refresh-token-purge.job.js';
 import { runAppointmentReminder } from './appointment-reminder.job.js';
 
@@ -52,17 +44,9 @@ function scheduleDaily(name: string, fn: () => Promise<void>): ScheduledTask {
 // en el shutdown.
 export function registerJobs(): ScheduledTask[] {
   const tasks = [
-    scheduleDaily('trial-enforcement', runTrialEnforcement),
-    scheduleDaily('trial-reminder', runTrialReminder),
-    scheduleDaily('past-due-enforcement', runPastDueEnforcement),
-    scheduleDaily('past-due-reminder', runPastDueReminder),
-    scheduleDaily('card-expiry-reminder', runCardExpiryReminder),
-    scheduleDaily('subscription-expiry', runSubscriptionExpiry),
-    scheduleDaily('billing-charge', runBillingCharge),
-    scheduleDaily('billing-reconciliation', runBillingReconciliation),
     scheduleDaily('refresh-token-purge', runRefreshTokenPurge),
     scheduleCron('appointment-reminder', DAILY_AT_10, runAppointmentReminder),
   ];
-  log.info('Jobs programados (diarios: billing 00:00 ART, recordatorios 10:00 ART)');
+  log.info('Jobs programados (diarios: 00:00 ART, recordatorios 10:00 ART)');
   return tasks;
 }

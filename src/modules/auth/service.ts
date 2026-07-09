@@ -80,8 +80,6 @@ export async function registerTenant(
           name: businessName,
           schemaName,
           slug,
-          plan: 'trial',
-          trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
           active: true,
         })
         .returning();

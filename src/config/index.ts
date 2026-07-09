@@ -42,35 +42,16 @@ if (nodeEnv === 'production' && /localhost|127\.0\.0\.1/.test(corsOrigin)) {
   console.warn(`[config] CORS_ORIGIN apunta a localhost en producción: ${corsOrigin}`);
 }
 
-// El back_url de MercadoPago exige HTTPS en producción. Por eso en prod exigimos
-// APP_URL explícito y rechazamos esquemas no-HTTPS; en dev/test cae a localhost.
+// En producción exigimos APP_URL explícito por HTTPS; en dev/test cae a localhost.
 function validatedAppUrl(): string {
   if (nodeEnv !== 'production') {
     return process.env.APP_URL ?? 'http://localhost:3000';
   }
   const url = required('APP_URL');
   if (!url.startsWith('https://')) {
-    throw new Error('APP_URL debe usar HTTPS en producción (lo exige el back_url de MercadoPago)');
+    throw new Error('APP_URL debe usar HTTPS en producción');
   }
   return url;
-}
-
-// MercadoPago — opcional en dev/test, requerido en producción para billing.
-function mpVar(name: string): string | undefined {
-  return nodeEnv === 'production' ? required(name) : optional(name);
-}
-
-// Monto mensual del plan (ARS) que se cobra en la suscripción. Se lee de env
-// para no hardcodearlo: un valor de prueba hardcodeado ya llegó a producción
-// una vez (cargos de $500 que el antifraude de MP marcaba como card-testing).
-// En prod es obligatorio y debe ser un entero > 0; en dev cae a 50000.
-function validatedPlanAmount(): number {
-  const raw = nodeEnv === 'production' ? required('MP_PLAN_AMOUNT_ARS') : process.env.MP_PLAN_AMOUNT_ARS ?? '50000';
-  const amount = Number(raw);
-  if (!Number.isInteger(amount) || amount <= 0) {
-    throw new Error('MP_PLAN_AMOUNT_ARS debe ser un entero positivo (monto mensual del plan en ARS)');
-  }
-  return amount;
 }
 
 export const config = {
@@ -95,10 +76,6 @@ export const config = {
   // Google OAuth — opcional
   googleClientId: optional('GOOGLE_CLIENT_ID'),
   googleClientSecret: optional('GOOGLE_CLIENT_SECRET'),
-  // MercadoPago — opcional en dev/test, requerido en prod para billing
-  mpAccessToken: mpVar('MP_ACCESS_TOKEN'),
-  mpWebhookSecret: mpVar('MP_WEBHOOK_SECRET'),
-  mpPlanAmountArs: validatedPlanAmount(),
 } as const;
 
 export const isDev = config.nodeEnv === 'development';

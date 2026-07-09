@@ -87,7 +87,6 @@ export async function applyTenantSchemaDdl(schemaName: string): Promise<void> {
 export interface CreateTenantSchemaInput {
   slug: string;
   name: string;
-  plan?: string;
   failIfExists?: boolean;
 }
 
@@ -113,7 +112,7 @@ export async function createTenantSchema(input: CreateTenantSchemaInput): Promis
   if (existing[0]) {
     const [updated] = await db
       .update(tenants)
-      .set({ name: input.name, plan: input.plan ?? existing[0].plan, active: true })
+      .set({ name: input.name, active: true })
       .where(eq(tenants.id, existing[0].id))
       .returning();
     invalidateTenantCache(existing[0].id);
@@ -126,8 +125,6 @@ export async function createTenantSchema(input: CreateTenantSchemaInput): Promis
       name: input.name,
       schemaName,
       slug,
-      plan: input.plan ?? 'trial',
-      trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
     })
     .returning();
   return created!;

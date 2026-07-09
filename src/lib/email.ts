@@ -106,86 +106,6 @@ export async function sendPasswordResetEmail(email: string, token: string): Prom
   );
 }
 
-// ─── Email 5: Pago rechazado (dunning) ───────────────────────────────────────
-
-// Aviso de que no pudimos cobrar la cuota. `graceEndsAt` es la fecha límite para
-// regularizar antes de que se suspenda el acceso; el link lleva a billing.
-export async function sendPaymentFailedEmail(
-  email: string,
-  firstName: string,
-  tenantId: string,
-  graceEndsAt: Date,
-): Promise<void> {
-  const deadline = graceEndsAt.toLocaleDateString('es-AR', { day: 'numeric', month: 'long' });
-  const link = `${config.appUrl}/${tenantId}/settings/billing`;
-  await sendEmail(
-    email,
-    'No pudimos procesar tu pago — Kangu',
-    template(`
-      ${h2('Hubo un problema con tu último pago')}
-      ${p(`Hola ${firstName}, no pudimos cobrar la cuota mensual de tu suscripción.`)}
-      ${p(`Seguís teniendo acceso hasta el <strong>${deadline}</strong>. Actualizá tu medio de pago antes de esa fecha para evitar la suspensión — Mercado Pago va a reintentar el cobro automáticamente.`)}
-      ${btn(link, 'Actualizar mi pago')}
-      ${small('Si ya lo resolviste, podés ignorar este mensaje.')}
-    `),
-  );
-}
-
-// ─── Email 6: Último aviso antes de suspender ─────────────────────────────────
-
-// Aviso urgente cuando el período de gracia está por vencer y el pago sigue sin
-// resolverse. `deadlineAt` es la fecha en que se suspende el acceso.
-export async function sendPaymentFinalNoticeEmail(
-  email: string,
-  firstName: string,
-  tenantId: string,
-  deadlineAt: Date,
-): Promise<void> {
-  const deadline = deadlineAt.toLocaleDateString('es-AR', { day: 'numeric', month: 'long' });
-  const link = `${config.appUrl}/${tenantId}/settings/billing`;
-  await sendEmail(
-    email,
-    'Último aviso: tu acceso se suspende pronto — Kangu',
-    template(`
-      ${h2('Tu suscripción está por suspenderse')}
-      ${p(`Hola ${firstName}, todavía no pudimos cobrar tu suscripción. Si no se regulariza, <strong>el acceso se suspende el ${deadline}</strong>.`)}
-      ${p('Actualizá tu medio de pago ahora para no perder el acceso al sistema.')}
-      ${btn(link, 'Regularizar mi pago')}
-      ${small('Tus datos están seguros — no se borran si el acceso se suspende.')}
-    `),
-  );
-}
-
-// ─── Email 8: Tarjeta por vencer ─────────────────────────────────────────────
-
-// Aviso proactivo antes de que el débito falle por tarjeta vencida. Se envía
-// una vez por tarjeta (claim en expiry_notified_at, reseteado al cambiarla).
-export async function sendCardExpiryReminderEmail(
-  email: string,
-  firstName: string,
-  tenantId: string,
-  card: { brand: string | null; lastFour: string | null; expMonth: number; expYear: number },
-): Promise<void> {
-  const label = [card.brand, card.lastFour ? `terminada en ${card.lastFour}` : null]
-    .filter(Boolean)
-    .join(' ');
-  const expiry = `${String(card.expMonth).padStart(2, '0')}/${card.expYear}`;
-  const link = `${config.appUrl}/${tenantId}/settings/billing`;
-  await sendEmail(
-    email,
-    'Tu tarjeta está por vencer — Kangu',
-    template(`
-      ${h2('Tu tarjeta está por vencer')}
-      ${p(`Hola ${firstName}, la tarjeta ${label || 'asociada a tu suscripción'} vence en <strong>${expiry}</strong>.`)}
-      ${p('Actualizala ahora para que el débito mensual siga funcionando sin interrupciones.')}
-      ${btn(link, 'Cambiar tarjeta')}
-      ${small('Si ya la actualizaste, podés ignorar este mensaje.')}
-    `),
-  );
-}
-
-// ─── Email 4: Trial por vencer ────────────────────────────────────────────────
-
 // ─── Email 7: Recordatorio de turno al paciente ──────────────────────────────
 
 const REMINDER_TZ = 'America/Argentina/Buenos_Aires';
@@ -243,24 +163,5 @@ export async function sendAppointmentReminderEmail(
       brand,
     ),
     { replyTo: data.replyTo },
-  );
-}
-
-export async function sendTrialExpiringEmail(
-  email: string,
-  firstName: string,
-  daysRemaining: number,
-): Promise<void> {
-  const plural = daysRemaining > 1 ? 's' : '';
-  await sendEmail(
-    email,
-    `Tu prueba gratuita vence en ${daysRemaining} día${plural} — Kangu`,
-    template(`
-      ${h2('Tu período de prueba está por vencer')}
-      ${p(`Hola ${firstName}, te quedan <strong>${daysRemaining} día${plural}</strong> de prueba gratuita en Kangu.`)}
-      ${p('Para seguir usando el sistema sin interrupciones, activá tu plan.')}
-      ${btn(`${config.appUrl}/planes`, 'Ver planes y precios')}
-      ${small('Tus datos están seguros — no se borran si el trial vence.')}
-    `),
   );
 }
