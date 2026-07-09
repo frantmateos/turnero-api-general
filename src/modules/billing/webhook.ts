@@ -30,7 +30,6 @@ import {
   upsertPaymentMethod,
 } from './repository.js';
 import { sendPaymentFailedEmail } from '../../lib/email.js';
-import { confirmPayment } from './payments-service.js';
 import { GRACE_DAYS } from './constants.js';
 
 interface WebhookBody {
@@ -521,12 +520,6 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
       case 'subscription_authorized_payment':
         outcome = await resolveRecurringPaymentPatch(dataId, log);
         break;
-      case 'payment':
-        // Modelo "cobro propio" (Payments API): confirma 3DS/async. Aplica el
-        // estado internamente; no devuelve patch.
-        await confirmPayment(dataId, log);
-        await markEvent(eventRowId, 'processed');
-        return reply.status(200).send({ received: true });
       default:
         await markEvent(eventRowId, 'ignored');
         return reply.status(200).send({ received: true });

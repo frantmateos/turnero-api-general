@@ -1,16 +1,14 @@
-import { and, eq, isNull, isNotNull, lte, or } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants,
   tenantPaymentMethods,
-  billingCharges,
   users,
   type Tenant,
   type TenantPaymentMethod,
 } from '../../db/global/schema.js';
 import { invalidateTenantCache } from '../../lib/tenant.js';
-import type { TenantChargePatch } from './state-machine.js';
 
 // Email del usuario autenticado, usado como payer_email de la preapproval. El
 // JWT no lo incluye, así que lo leemos de la fila del usuario.
@@ -21,18 +19,6 @@ export async function findUserEmail(userId: string): Promise<string | null> {
     .where(eq(users.id, userId))
     .limit(1);
   return row?.email ?? null;
-}
-
-// Contacto del usuario autenticado (email + nombre) para el payer/additional_info.
-export async function findUserContact(
-  userId: string,
-): Promise<{ email: string; firstName: string; lastName: string } | null> {
-  const [row] = await db
-    .select({ email: users.email, firstName: users.firstName, lastName: users.lastName })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  return row ?? null;
 }
 
 // Contacto del owner del tenant, para avisos de billing (dunning). El webhook no
@@ -240,98 +226,6 @@ export async function attachSubscriptionId(
     .set({ mpSubscriptionId })
     .where(and(eq(tenants.id, tenantId), isNull(tenants.mpSubscriptionId)));
   invalidateTenantCache(tenantId);
-}
-
-// ─── Modelo "cobro propio" (Payments API) ────────────────────────────────────
-
-// Guarda las referencias de la tarjeta guardada en MP (nunca el PAN).
-export async function setCardRefs(
-  tenantId: string,
-  mpCustomerId: string,
-  mpCardId: string,
-): Promise<void> {
-  await db
-    .update(tenants)
-    .set({ mpCustomerId, mpCardId })
-    .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Aplica un patch de la máquina de estados al tenant (idempotente: valores
-// absolutos). Patch vacío = no-op (p. ej. rechazo del primer cobro / duplicado).
-export async function applyTenantChargePatch(
-  tenantId: string,
-  patch: TenantChargePatch,
-): Promise<void> {
-  if (Object.keys(patch).length === 0) return;
-  await db.update(tenants).set(patch).where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Registra un intento de cobro. El unique de idempotency_key evita duplicar el
-// cobro ante reintentos del cron/webhook: devuelve false si ya existía.
-export async function recordCharge(input: {
-  tenantId: string;
-  mpPaymentId: string | null;
-  amount: number;
-  periodStart: Date | null;
-  status: string;
-  statusDetail: string | null;
-  kind: string;
-  idempotencyKey: string;
-}): Promise<boolean> {
-  const rows = await db
-    .insert(billingCharges)
-    .values(input)
-    .onConflictDoNothing({ target: billingCharges.idempotencyKey })
-    .returning({ id: billingCharges.id });
-  return rows.length > 0;
-}
-
-// Estado actual de un cobro por su payment id (para que el webhook no re-aplique
-// la máquina de estados sobre un cobro ya resuelto sincrónicamente).
-export async function findChargeStatusByPaymentId(mpPaymentId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ status: billingCharges.status })
-    .from(billingCharges)
-    .where(eq(billingCharges.mpPaymentId, mpPaymentId))
-    .limit(1);
-  return row?.status ?? null;
-}
-
-// Actualiza el estado de un cobro por su payment id (confirmación asíncrona del
-// webhook: in_process → approved/rejected).
-export async function updateChargeByPaymentId(
-  mpPaymentId: string,
-  status: string,
-  statusDetail: string | null,
-): Promise<void> {
-  await db
-    .update(billingCharges)
-    .set({ status, statusDetail })
-    .where(eq(billingCharges.mpPaymentId, mpPaymentId));
-}
-
-// Tenants a cobrar hoy: con próximo cobro vencido, tarjeta guardada, y con acceso
-// vigente (active=true) — durante la gracia se reintenta; una vez que
-// past-due-enforcement corta el acceso (active=false), DEJAMOS de cobrar: la
-// recuperación pasa a ser manual (el tenant cambia la tarjeta → cobro inmediato),
-// para no debitar indefinidamente una cuenta ya bloqueada.
-export async function findDueForCharge(now: Date, limit = 500): Promise<Tenant[]> {
-  return db
-    .select()
-    .from(tenants)
-    .where(
-      and(
-        eq(tenants.active, true),
-        isNotNull(tenants.nextChargeAt),
-        lte(tenants.nextChargeAt, now),
-        isNotNull(tenants.mpCustomerId),
-        isNotNull(tenants.mpCardId),
-        or(eq(tenants.subscriptionStatus, 'active'), eq(tenants.subscriptionStatus, 'past_due')),
-      ),
-    )
-    .limit(limit);
 }
 
 // Busca el tenant por su id. Se usa como fallback de matching del webhook por
