@@ -59,35 +59,10 @@ export interface PaymentMethodData {
   expYear: number | null;
 }
 
-// Alta nueva: guarda el id de la preapproval pending como suscripción del tenant
-// y deja el estado en pending hasta que el webhook confirme la autorización. La
-// pending vive directo en mp_subscription_id (no hay suscripción vigente que
-// reemplazar). Guarda el email usado para poder comparar en reintentos.
-export async function setSubscriptionPending(
-  tenantId: string,
-  mpSubscriptionId: string,
-  payerEmail: string,
-): Promise<void> {
-  await db
-    .update(tenants)
-    // Limpiamos subscriptionEndsAt: si venía de una cancelación a fin de período,
-    // reactivar deja sin efecto ese vencimiento programado. Limpiamos también
-    // cualquier pending de reemplazo previa (esta alta la reemplaza).
-    .set({
-      mpSubscriptionId,
-      subscriptionStatus: 'pending',
-      subscriptionEndsAt: null,
-      mpPendingSubscriptionId: null,
-      mpPendingPayerEmail: payerEmail,
-      mpPendingCreatedAt: new Date(),
-    })
-    .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Reemplazo (cambio de tarjeta / reactivación): guarda la nueva preapproval
-// pending "en vuelo" SIN tocar la suscripción vigente. Cuando MP la autorice, el
-// webhook la promociona a mp_subscription_id y cancela la anterior.
+// Guarda una preapproval pending "en vuelo" (alta nueva, reactivación o cambio
+// de tarjeta) SIN tocar el estado vigente del tenant. El estado real solo cambia
+// cuando MP autoriza: el webhook la promociona a mp_subscription_id (y cancela la
+// anterior si la había). Guarda el email usado para poder comparar en reintentos.
 export async function setPendingReplacement(
   tenantId: string,
   pendingSubscriptionId: string,
@@ -169,25 +144,6 @@ export async function setCanceledAtPeriodEnd(tenantId: string, endsAt: Date): Pr
       pastDueAt: null,
     })
     .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Descarta una pending de ALTA NUEVA abandonada (nunca autorizada): borra el id
-// pending de mp_subscription_id y vuelve subscriptionStatus a null, dejando al
-// tenant como estaba antes de intentar suscribirse (plan sin cambios) para que
-// pueda reintentar. Guard por subscription_status='pending' para no tocar una
-// suscripción ya activa por una carrera. Lo usa el cron de conciliación.
-export async function resetAbandonedNewPending(tenantId: string): Promise<void> {
-  await db
-    .update(tenants)
-    .set({
-      mpSubscriptionId: null,
-      subscriptionStatus: null,
-      mpPendingSubscriptionId: null,
-      mpPendingPayerEmail: null,
-      mpPendingCreatedAt: null,
-    })
-    .where(and(eq(tenants.id, tenantId), eq(tenants.subscriptionStatus, 'pending')));
   invalidateTenantCache(tenantId);
 }
 

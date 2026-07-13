@@ -11,7 +11,6 @@ import {
   setCanceled,
   setCanceledAtPeriodEnd,
   setSubscriptionActive,
-  setSubscriptionPending,
   setPendingReplacement,
   clearPendingReplacement,
   findPaymentMethod,
@@ -77,9 +76,14 @@ async function finalizeAuthorizedPending(
 
 // Núcleo del flujo hosteado: garantiza una preapproval `pending` con init_point
 // para redirigir al pagador, con idempotencia sobre la pending "en vuelo".
-//  - `mode: 'new'`     → la pending queda como suscripción del tenant (alta).
-//  - `mode: 'replacement'` → la pending queda "en vuelo" sin tocar la vigente
-//    (cambio de tarjeta / reactivación); el webhook la promociona al autorizarse.
+//
+// La pending SIEMPRE queda "en vuelo" en `mp_pending_subscription_id` sin tocar
+// el estado real del tenant (trial / canceled / active-vigente): no forzamos
+// `subscription_status='pending'` al crearla. El estado del tenant solo cambia
+// cuando MP confirma la autorización por webhook (o lo levanta la conciliación).
+// Así, si el pagador abandona el checkout, el estado real nunca se ensucia y no
+// queda un "pending" fantasma.
+//
 // Si ya había una pending en vuelo con el MISMO email: si en MP sigue `pending`
 // se reutiliza su init_point; si ya está `authorized`, se promociona y se
 // devuelve `active`. Si el email cambió (o la pending no es reutilizable), se
@@ -87,12 +91,9 @@ async function finalizeAuthorizedPending(
 async function ensurePending(
   tenant: Tenant,
   payerEmail: string,
-  mode: 'new' | 'replacement',
   log: FastifyBaseLogger,
 ): Promise<PendingResult> {
-  const inFlightPendingId =
-    tenant.mpPendingSubscriptionId ??
-    (tenant.subscriptionStatus === 'pending' ? tenant.mpSubscriptionId : null);
+  const inFlightPendingId = tenant.mpPendingSubscriptionId;
 
   if (inFlightPendingId) {
     const sameEmail = !tenant.mpPendingPayerEmail || tenant.mpPendingPayerEmail === payerEmail;
@@ -117,12 +118,10 @@ async function ensurePending(
   }
 
   const { subscriptionId, initPoint } = await createPendingSubscription(tenant.id, payerEmail);
-  if (mode === 'new') {
-    await setSubscriptionPending(tenant.id, subscriptionId, payerEmail);
-  } else {
-    await setPendingReplacement(tenant.id, subscriptionId, payerEmail);
-  }
-  log.info({ tenantId: tenant.id, subscriptionId, mode }, 'Preapproval pending creada; redirigiendo al checkout de MP');
+  // Alta nueva, reactivación o cambio de tarjeta: todas guardan la pending en
+  // vuelo sin tocar el estado vigente. El webhook `authorized` la promociona.
+  await setPendingReplacement(tenant.id, subscriptionId, payerEmail);
+  log.info({ tenantId: tenant.id, subscriptionId }, 'Preapproval pending creada; redirigiendo al checkout de MP');
   return { status: 'pending', initPoint };
 }
 
@@ -159,7 +158,7 @@ export async function subscribe(
   }
 
   const payerEmail = await resolvePayerEmail(payerEmailInput, userId);
-  return ensurePending(tenant, payerEmail, isReactivation ? 'replacement' : 'new', log);
+  return ensurePending(tenant, payerEmail, log);
 }
 
 // Cambia la tarjeta del débito con la suscripción activa (tarjeta por vencer,
@@ -177,7 +176,7 @@ export async function updatePaymentMethod(
     throw Errors.conflict('No hay una suscripción activa para actualizar', 'NO_SUBSCRIPTION');
   }
   const payerEmail = await resolvePayerEmail(payerEmailInput, userId);
-  return ensurePending(tenant, payerEmail, 'replacement', log);
+  return ensurePending(tenant, payerEmail, log);
 }
 
 // Cancela la suscripción "a fin de período": cancela la preapproval en MP (cero

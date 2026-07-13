@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, or } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants } from '../db/global/schema.js';
 import { invalidateTenantCache } from '../lib/tenant.js';
@@ -11,7 +11,6 @@ import {
 import {
   setSubscriptionActive,
   clearPendingReplacement,
-  resetAbandonedNewPending,
 } from '../modules/billing/repository.js';
 
 const log = moduleLogger('billing-reconciliation');
@@ -26,20 +25,6 @@ const ABANDON_PENDING_AFTER_MS = 7 * MS_PER_DAY;
 // Concurrencia de llamadas a MP: acota la presión sobre su API por corrida.
 const CONCURRENCY = 5;
 
-// El id de la pending en curso: en un reemplazo vive en mp_pending_subscription_id;
-// en un alta nueva, en mp_subscription_id con subscription_status='pending'.
-function pendingIdOf(t: {
-  mpSubscriptionId: string | null;
-  mpPendingSubscriptionId: string | null;
-  subscriptionStatus: string | null;
-}): { id: string; kind: 'replacement' | 'new' } | null {
-  if (t.mpPendingSubscriptionId) return { id: t.mpPendingSubscriptionId, kind: 'replacement' };
-  if (t.subscriptionStatus === 'pending' && t.mpSubscriptionId) {
-    return { id: t.mpSubscriptionId, kind: 'new' };
-  }
-  return null;
-}
-
 async function forEachLimited<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
   for (let i = 0; i < items.length; i += limit) {
     await Promise.allSettled(items.slice(i, i + limit).map(fn));
@@ -47,13 +32,14 @@ async function forEachLimited<T>(items: T[], limit: number, fn: (item: T) => Pro
 }
 
 // Promociona una pending ya autorizada (el webhook `authorized` se perdió) y
-// cancela la vieja si era un reemplazo. Mismo efecto que la promoción del webhook.
+// cancela la vieja suscripción si la había. Mismo efecto que la promoción del
+// webhook. En un alta nueva mpSubscriptionId es null (no hay vieja que cancelar);
+// en un reemplazo/reactivación apunta a la anterior.
 async function promote(
   tenant: { id: string; mpSubscriptionId: string | null },
   pendingId: string,
-  kind: 'replacement' | 'new',
 ): Promise<void> {
-  const oldId = kind === 'replacement' ? tenant.mpSubscriptionId : null;
+  const oldId = tenant.mpSubscriptionId;
   await setSubscriptionActive(tenant.id, pendingId);
   if (oldId && oldId !== pendingId) {
     await cancelSubscription(oldId).catch((err) =>
@@ -72,43 +58,41 @@ async function reconcilePendings(now: number): Promise<{ promoted: number; aband
       mpSubscriptionId: tenants.mpSubscriptionId,
       mpPendingSubscriptionId: tenants.mpPendingSubscriptionId,
       mpPendingCreatedAt: tenants.mpPendingCreatedAt,
-      subscriptionStatus: tenants.subscriptionStatus,
     })
     .from(tenants)
-    .where(or(eq(tenants.subscriptionStatus, 'pending'), isNotNull(tenants.mpPendingSubscriptionId)));
+    .where(isNotNull(tenants.mpPendingSubscriptionId));
 
   let promoted = 0;
   let abandoned = 0;
 
   await forEachLimited(rows, CONCURRENCY, async (tenant) => {
-    const pending = pendingIdOf(tenant);
-    if (!pending) return;
+    const pendingId = tenant.mpPendingSubscriptionId;
+    if (!pendingId) return;
 
     // Antigüedad de la pending: si no tenemos fecha, la tratamos como vieja.
     const ageMs = tenant.mpPendingCreatedAt ? now - tenant.mpPendingCreatedAt.getTime() : Infinity;
     if (ageMs < RECONCILE_PENDING_AFTER_MS) return;
 
-    const sub = await getSubscription(pending.id).catch((err) => {
-      log.warn({ err, tenantId: tenant.id, subscriptionId: pending.id }, 'No se pudo consultar la pending en MP');
+    const sub = await getSubscription(pendingId).catch((err) => {
+      log.warn({ err, tenantId: tenant.id, subscriptionId: pendingId }, 'No se pudo consultar la pending en MP');
       return null as MpPreapproval | null;
     });
     if (!sub) return;
 
     if (sub.status === 'authorized') {
-      await promote(tenant, pending.id, pending.kind);
+      await promote(tenant, pendingId);
       promoted += 1;
       return;
     }
 
     if (sub.status === 'cancelled' || ageMs > ABANDON_PENDING_AFTER_MS) {
-      // Cancelada en MP, o abandonada hace demasiado: liberamos el estado para
-      // que el tenant pueda reintentar. No tocamos el acceso vigente en un
-      // reemplazo (solo se limpia la pending en vuelo).
-      if (pending.kind === 'replacement') await clearPendingReplacement(tenant.id);
-      else await resetAbandonedNewPending(tenant.id);
+      // Cancelada en MP, o abandonada hace demasiado: liberamos la pending en
+      // vuelo para que el tenant pueda reintentar. No tocamos el estado vigente
+      // (nunca se ensució: la pending vive aparte en mp_pending_subscription_id).
+      await clearPendingReplacement(tenant.id);
       abandoned += 1;
       log.info(
-        { tenantId: tenant.id, subscriptionId: pending.id, mpStatus: sub.status },
+        { tenantId: tenant.id, subscriptionId: pendingId, mpStatus: sub.status },
         'Pending liberada por conciliación (cancelada o abandonada)',
       );
     }

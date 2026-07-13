@@ -32,6 +32,7 @@ vi.mock('../src/modules/billing/mp.client.js', () => ({
     id,
     status: mp.subStatus,
     init_point: 'https://mp/checkout',
+    external_reference: tenantId,
     next_payment_date: mp.nextPaymentDate,
     summarized: { charged_quantity: mp.chargedQuantity, last_charged_date: mp.lastChargedDate },
   })),
@@ -164,10 +165,13 @@ describe('Billing subscribe (checkout hosteado)', () => {
     expect(res.json().data.initPoint).toBe('https://mp/checkout');
 
     const t = await getTenant();
-    expect(t.mpSubscriptionId).toBe('mp-sub-NEW');
-    expect(t.subscriptionStatus).toBe('pending');
+    // La pending vive "en vuelo" sin ensuciar el estado real: el tenant sigue en
+    // trial (con su acceso) hasta que el webhook `authorized` la promocione.
+    expect(t.mpPendingSubscriptionId).toBe('mp-sub-NEW');
+    expect(t.mpSubscriptionId).toBeNull();
+    expect(t.subscriptionStatus).toBeNull();
     expect(t.mpPendingPayerEmail).toBe('pagador@gmail.com');
-    expect(t.plan).toBe('trial'); // sin acceso hasta que el webhook autorice
+    expect(t.plan).toBe('trial');
   });
 
   it('defaults payerEmail to the account email when not provided', async () => {
@@ -180,8 +184,9 @@ describe('Billing subscribe (checkout hosteado)', () => {
 
   it('reuses the in-flight pending init_point instead of creating a new one (same email)', async () => {
     await setTenant({
-      plan: 'trial', subscriptionStatus: 'pending', active: true,
-      mpSubscriptionId: 'mp-sub-NEW', mpPendingPayerEmail: 'pagador@gmail.com',
+      plan: 'trial', subscriptionStatus: null, active: true,
+      mpSubscriptionId: null, mpPendingSubscriptionId: 'mp-sub-NEW',
+      mpPendingPayerEmail: 'pagador@gmail.com',
     });
     mp.subStatus = 'pending';
 
@@ -194,8 +199,9 @@ describe('Billing subscribe (checkout hosteado)', () => {
 
   it('activates immediately if the in-flight pending is already authorized', async () => {
     await setTenant({
-      plan: 'trial', subscriptionStatus: 'pending', active: true,
-      mpSubscriptionId: 'mp-sub-NEW', mpPendingPayerEmail: 'pagador@gmail.com',
+      plan: 'trial', subscriptionStatus: null, active: true,
+      mpSubscriptionId: null, mpPendingSubscriptionId: 'mp-sub-NEW',
+      mpPendingPayerEmail: 'pagador@gmail.com',
     });
     mp.subStatus = 'authorized';
 
@@ -207,6 +213,8 @@ describe('Billing subscribe (checkout hosteado)', () => {
     expect(t.plan).toBe('active');
     expect(t.subscriptionStatus).toBe('active');
     expect(t.active).toBe(true);
+    expect(t.mpSubscriptionId).toBe('mp-sub-NEW');
+    expect(t.mpPendingSubscriptionId).toBeNull();
   });
 
   it('rejects subscribing when already active', async () => {
@@ -218,11 +226,11 @@ describe('Billing subscribe (checkout hosteado)', () => {
 });
 
 describe('Webhook (subscription_preapproval) — authorization', () => {
-  it('activates the tenant when its pending preapproval is authorized', async () => {
+  it('promotes the in-flight pending to active when MP authorizes it', async () => {
     webhookSubId = 'mp-sub-AUTH';
     await setTenant({
-      plan: 'trial', subscriptionStatus: 'pending', active: true,
-      mpSubscriptionId: 'mp-sub-AUTH', mpPendingSubscriptionId: null,
+      plan: 'trial', subscriptionStatus: null, active: true,
+      mpSubscriptionId: null, mpPendingSubscriptionId: 'mp-sub-AUTH',
     });
     mp.subStatus = 'authorized';
 
@@ -233,6 +241,70 @@ describe('Webhook (subscription_preapproval) — authorization', () => {
     expect(t.plan).toBe('active');
     expect(t.subscriptionStatus).toBe('active');
     expect(t.active).toBe(true);
+    expect(t.mpSubscriptionId).toBe('mp-sub-AUTH');
+    expect(t.mpPendingSubscriptionId).toBeNull();
+  });
+
+  it('does NOT flip the tenant to pending on a pending preapproval event (abandoned checkout)', async () => {
+    // El pagador creó la preapproval pero no completó el checkout: MP la reporta
+    // `pending`. El tenant debe conservar su estado real (trial), no quedar en un
+    // "pending" fantasma.
+    webhookSubId = 'mp-sub-AUTH';
+    await setTenant({
+      plan: 'trial', subscriptionStatus: null, active: true,
+      mpSubscriptionId: null, mpPendingSubscriptionId: 'mp-sub-AUTH',
+    });
+    mp.subStatus = 'pending';
+
+    const res = await webhook('subscription_preapproval', 'mp-sub-AUTH');
+    expect(res.statusCode).toBe(200);
+
+    const t = await getTenant();
+    expect(t.plan).toBe('trial');
+    expect(t.subscriptionStatus).toBeNull();
+    expect(t.mpPendingSubscriptionId).toBe('mp-sub-AUTH'); // sigue en vuelo
+  });
+
+  it('ignores a cancelled event for a superseded preapproval (card replacement) — keeps the tenant active', async () => {
+    // Tras cambiar la tarjeta, la preapproval nueva ya es la vigente y cancelamos
+    // la vieja en MP; MP dispara un `cancelled` para ESE id viejo. Ese evento
+    // resuelve el tenant por external_reference pero no debe cancelarlo.
+    webhookSubId = 'mp-sub-OLD';
+    await setTenant({
+      plan: 'active', subscriptionStatus: 'active', active: true,
+      mpSubscriptionId: 'mp-sub-NEW', mpPendingSubscriptionId: null,
+    });
+    mp.subStatus = 'cancelled';
+
+    const res = await webhook('subscription_preapproval', 'mp-sub-OLD');
+    expect(res.statusCode).toBe(200);
+
+    const t = await getTenant();
+    expect(t.subscriptionStatus).toBe('active'); // sin el guard quedaría 'canceled'
+    expect(t.plan).toBe('active');
+    expect(t.active).toBe(true);
+    expect(t.mpSubscriptionId).toBe('mp-sub-NEW');
+  });
+
+  it('releases the in-flight pending and keeps the real state when MP rejects/cancels it', async () => {
+    // Primer pago rechazado / checkout cancelado: MP deja la preapproval en vuelo
+    // en `cancelled`. Nunca fue la suscripción vigente, así que el tenant conserva
+    // su estado real (trial) y solo se libera la pending para poder reintentar.
+    webhookSubId = 'mp-pend-REJ';
+    await setTenant({
+      plan: 'trial', subscriptionStatus: null, active: true,
+      mpSubscriptionId: null, mpPendingSubscriptionId: 'mp-pend-REJ',
+    });
+    mp.subStatus = 'cancelled';
+
+    const res = await webhook('subscription_preapproval', 'mp-pend-REJ');
+    expect(res.statusCode).toBe(200);
+
+    const t = await getTenant();
+    expect(t.plan).toBe('trial'); // sin el guard quedaría 'canceled'
+    expect(t.subscriptionStatus).toBeNull();
+    expect(t.active).toBe(true);
+    expect(t.mpPendingSubscriptionId).toBeNull(); // pending liberada
   });
 });
 
@@ -258,6 +330,26 @@ describe('Webhook (subscription_authorized_payment) — recurring charge', () =>
     expect(t.subscriptionStatus).toBe('past_due');
     expect(t.active).toBe(true); // gracia: el acceso no se corta todavía
     expect(t.pastDueAt).not.toBeNull();
+  });
+
+  it('ignores a rejected first charge for an in-flight pending (does not demote the real state)', async () => {
+    // El primer cobro de un alta se rechaza mientras la preapproval sigue en vuelo
+    // (nunca fue la vigente). No debe mandar al tenant a past_due: conserva trial.
+    webhookSubId = 'mp-pend-REJ2';
+    await setTenant({
+      plan: 'trial', subscriptionStatus: null, active: true,
+      mpSubscriptionId: null, mpPendingSubscriptionId: 'mp-pend-REJ2', pastDueAt: null,
+    });
+    mp.recurringResult = 'rejected';
+
+    const res = await webhook('subscription_authorized_payment', 'ap-rej');
+    expect(res.statusCode).toBe(200);
+
+    const t = await getTenant();
+    expect(t.plan).toBe('trial'); // sin el guard quedaría 'past_due'/suspendido
+    expect(t.subscriptionStatus).toBeNull();
+    expect(t.active).toBe(true);
+    expect(t.pastDueAt).toBeNull();
   });
 });
 
