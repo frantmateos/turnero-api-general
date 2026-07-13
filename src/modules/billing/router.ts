@@ -6,34 +6,33 @@ import { ErrorResponse } from '../../lib/schemas.js';
 import {
   BillingStatusResponse,
   CancelResponse,
-  ChargeBody,
-  ChargeResponse,
-  SaveCardBody,
-  SaveCardResponse,
+  SubscribeBody,
+  SubscribeResponse,
+  UpdatePaymentMethodResponse,
 } from './schema.js';
-import { getStatus } from './service.js';
-import * as payments from './payments-service.js';
+import * as service from './service.js';
 
 export async function billingRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<TypeBoxTypeProvider>();
 
-  // Límite estricto en prod: cada intento asocia una tarjeta en MP, así que sin
-  // esto una sesión comprometida podría hacer card-testing contra nuestra cuenta.
+  // Límite estricto en prod: cada intento crea una preapproval en MP, así que sin
+  // esto una sesión comprometida podría spamear suscripciones contra la cuenta.
   // En desarrollo lo aflojamos para poder probar el flujo sin bloquearnos.
-  const cardRateLimit = isDev
+  const subscribeRateLimit = isDev
     ? { max: 100, timeWindow: '10 minutes' }
     : { max: 5, timeWindow: '10 minutes' };
 
-  // Paso 1 del alta / cambio de tarjeta: guarda la tarjeta bajo el customer.
+  // Alta / reactivación: crea una preapproval `pending` y devuelve el init_point
+  // al que el frontend redirige para completar el pago en el sitio de MP.
   r.post(
-    '/billing/card',
+    '/billing/subscribe',
     {
       preHandler: billingGuard,
-      config: { rateLimit: cardRateLimit },
+      config: { rateLimit: subscribeRateLimit },
       schema: {
-        body: SaveCardBody,
+        body: SubscribeBody,
         response: {
-          200: SaveCardResponse,
+          200: SubscribeResponse,
           400: ErrorResponse,
           409: ErrorResponse,
           502: ErrorResponse,
@@ -41,25 +40,21 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await payments.saveCardStep(
-        req.tenant!,
-        req.user.userId,
-        { cardToken: req.body.cardToken },
-        req.log,
-      ),
+      data: await service.subscribe(req.tenant!, req.user.userId, req.body.payerEmail, req.log),
     }),
   );
 
-  // Paso 2: cobra con la tarjeta guardada + CVV (alta o recuperación de mora).
+  // Cambio de tarjeta de una suscripción vigente: crea una preapproval `pending`
+  // en vuelo; al autorizarse en MP, el webhook la promociona y cancela la vieja.
   r.post(
-    '/billing/charge',
+    '/billing/payment-method',
     {
       preHandler: billingGuard,
-      config: { rateLimit: cardRateLimit },
+      config: { rateLimit: subscribeRateLimit },
       schema: {
-        body: ChargeBody,
+        body: SubscribeBody,
         response: {
-          200: ChargeResponse,
+          200: UpdatePaymentMethodResponse,
           400: ErrorResponse,
           409: ErrorResponse,
           502: ErrorResponse,
@@ -67,12 +62,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await payments.chargeStep(
-        req.tenant!,
-        req.user.userId,
-        { chargeToken: req.body.chargeToken, deviceId: req.body.deviceId, dni: req.body.dni },
-        req.log,
-      ),
+      data: await service.updatePaymentMethod(req.tenant!, req.body.payerEmail, req.user.userId, req.log),
     }),
   );
 
@@ -82,12 +72,12 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       preHandler: billingGuard,
       schema: { response: { 200: CancelResponse, 403: ErrorResponse, 409: ErrorResponse } },
     },
-    async (req) => ({ data: await payments.cancel(req.tenant!, req.user.role, req.log) }),
+    async (req) => ({ data: await service.cancel(req.tenant!, req.user.role, req.log) }),
   );
 
   r.get(
     '/billing/status',
     { preHandler: billingGuard, schema: { response: { 200: BillingStatusResponse } } },
-    async (req) => ({ data: await getStatus(req.tenant!) }),
+    async (req) => ({ data: await service.getStatus(req.tenant!) }),
   );
 }

@@ -23,6 +23,7 @@ import {
   findTenantById,
   attachSubscriptionId,
   setSubscriptionActive,
+  clearPendingReplacement,
   findTenantOwnerContact,
   findPaymentMethod,
   claimPastDueReminder,
@@ -30,7 +31,6 @@ import {
   upsertPaymentMethod,
 } from './repository.js';
 import { sendPaymentFailedEmail } from '../../lib/email.js';
-import { confirmPayment } from './payments-service.js';
 import { GRACE_DAYS } from './constants.js';
 
 interface WebhookBody {
@@ -73,8 +73,6 @@ function patchForStatus(status: MpPreapprovalStatus): TenantPatch | null {
         pastDueReminderSentAt: null,
         pastDueFinalNoticeSentAt: null,
       };
-    case 'pending':
-      return { subscriptionStatus: 'pending' }; // plan y active sin cambio
     case 'paused':
       return { plan: 'paused', subscriptionStatus: 'paused', active: false };
     case 'cancelled':
@@ -245,6 +243,23 @@ async function resolvePreapprovalPatch(
     return { kind: 'ignored' };
   }
 
+  // Evento de una preapproval SUPERSEDED: no es ni la vigente (mpSubscriptionId)
+  // ni la pending en vuelo (mpPendingSubscriptionId) del tenant. Ocurre en el
+  // reemplazo de tarjeta / reactivación: al promover la nueva cancelamos la vieja
+  // en MP, y MP dispara un `cancelled` para ESE id viejo. Ese evento resuelve el
+  // tenant por external_reference pero NO debe tocar su estado —si no, el
+  // `cancelled` de la preapproval reemplazada pisa la suscripción nueva recién
+  // activada y deja al tenant como cancelado mientras MP le sigue cobrando.
+  // (La recuperación por external_reference deja sub.id === mpSubscriptionId, así
+  // que ese caso pasa el guard; la promoción de la pending matchea el 2º término.)
+  if (sub.id !== tenant.mpSubscriptionId && sub.id !== tenant.mpPendingSubscriptionId) {
+    log.info(
+      { tenantId: tenant.id, subscriptionId: sub.id, currentId: tenant.mpSubscriptionId, status: sub.status },
+      'Evento de preapproval superseded ignorado (reemplazo/reactivación)',
+    );
+    return { kind: 'ignored' };
+  }
+
   // Promoción de una pending en vuelo (cambio de tarjeta / reactivación) que MP
   // acaba de autorizar: la pending pasa a ser la suscripción vigente y se cancela
   // la anterior. `setSubscriptionActive` fija el id nuevo y limpia mp_pending_*.
@@ -260,6 +275,31 @@ async function resolvePreapprovalPatch(
     }
     log.info({ tenantId: tenant.id, subscriptionId: sub.id }, 'Pending promovida a suscripción activa por webhook');
     return { kind: 'handled' };
+  }
+
+  // Pending EN VUELO que NO se autorizó (la promoción de arriba ya cubrió el
+  // caso `authorized`). Nunca fue la suscripción vigente del tenant, así que su
+  // desenlace NO debe tocar el estado real:
+  //  - sigue `pending`  → el pagador no completó el checkout: esperamos (o lo
+  //    libera la conciliación). Nunca exponemos 'pending' como estado del tenant.
+  //  - `cancelled`/`paused` → tarjeta rechazada o cancelada en MP: liberamos la
+  //    pending para que pueda reintentar, y dejamos el estado real intacto.
+  // Sin esto, un primer pago rechazado (o un checkout abandonado) "cancelaba" el
+  // trial / la suscripción vigente.
+  if (tenant.mpPendingSubscriptionId === sub.id) {
+    if (sub.status !== 'pending') {
+      await clearPendingReplacement(tenant.id);
+      log.info(
+        { tenantId: tenant.id, subscriptionId: sub.id, status: sub.status },
+        'Pending en vuelo no autorizada (rechazada/cancelada): liberada, estado real intacto',
+      );
+      return { kind: 'handled' };
+    }
+    log.info(
+      { tenantId: tenant.id, subscriptionId: sub.id },
+      'Pending en vuelo aún sin autorizar: esperando confirmación (sin cambios)',
+    );
+    return { kind: 'ignored' };
   }
 
   // Cancelación a fin de período: nosotros cancelamos la preapproval en MP a
@@ -304,6 +344,27 @@ async function resolveRecurringPaymentPatch(
     log.warn({ subscriptionId: ap.preapproval_id }, 'Sin tenant para la suscripción');
     return { kind: 'ignored' };
   }
+
+  // Un cobro recurrente solo aplica a la suscripción VIGENTE. Si el pago es de una
+  // preapproval que no es la vigente del tenant (el primer cobro de una pending en
+  // vuelo que se rechazó, o una preapproval ya reemplazada), NO tocamos el estado
+  // real: el desenlace de esa pending lo gobierna su evento de preapproval, no el
+  // pago. Sin esto, el primer débito rechazado de un alta nunca autorizada mandaba
+  // al tenant a past_due/suspendido (y lo dejaba en un estado del que no podía
+  // resuscribirse).
+  if (ap.preapproval_id !== tenant.mpSubscriptionId) {
+    log.info(
+      {
+        tenantId: tenant.id,
+        preapprovalId: ap.preapproval_id,
+        currentId: tenant.mpSubscriptionId,
+        paymentStatus: ap.payment?.status,
+      },
+      'Cobro de una preapproval no vigente (pending/superseded): ignorado',
+    );
+    return { kind: 'ignored' };
+  }
+
   const patch = patchForRecurringPayment(ap, tenant);
   if (!patch) return { kind: 'ignored' }; // estado de pago no terminal: sin cambios
 
@@ -521,12 +582,6 @@ async function handleWebhook(req: FastifyRequest, reply: FastifyReply): Promise<
       case 'subscription_authorized_payment':
         outcome = await resolveRecurringPaymentPatch(dataId, log);
         break;
-      case 'payment':
-        // Modelo "cobro propio" (Payments API): confirma 3DS/async. Aplica el
-        // estado internamente; no devuelve patch.
-        await confirmPayment(dataId, log);
-        await markEvent(eventRowId, 'processed');
-        return reply.status(200).send({ received: true });
       default:
         await markEvent(eventRowId, 'ignored');
         return reply.status(200).send({ received: true });

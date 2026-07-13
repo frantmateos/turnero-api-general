@@ -1,16 +1,14 @@
-import { and, eq, isNull, isNotNull, lte, or } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants,
   tenantPaymentMethods,
-  billingCharges,
   users,
   type Tenant,
   type TenantPaymentMethod,
 } from '../../db/global/schema.js';
 import { invalidateTenantCache } from '../../lib/tenant.js';
-import type { TenantChargePatch } from './state-machine.js';
 
 // Email del usuario autenticado, usado como payer_email de la preapproval. El
 // JWT no lo incluye, así que lo leemos de la fila del usuario.
@@ -21,18 +19,6 @@ export async function findUserEmail(userId: string): Promise<string | null> {
     .where(eq(users.id, userId))
     .limit(1);
   return row?.email ?? null;
-}
-
-// Contacto del usuario autenticado (email + nombre) para el payer/additional_info.
-export async function findUserContact(
-  userId: string,
-): Promise<{ email: string; firstName: string; lastName: string } | null> {
-  const [row] = await db
-    .select({ email: users.email, firstName: users.firstName, lastName: users.lastName })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  return row ?? null;
 }
 
 // Contacto del owner del tenant, para avisos de billing (dunning). El webhook no
@@ -73,35 +59,10 @@ export interface PaymentMethodData {
   expYear: number | null;
 }
 
-// Alta nueva: guarda el id de la preapproval pending como suscripción del tenant
-// y deja el estado en pending hasta que el webhook confirme la autorización. La
-// pending vive directo en mp_subscription_id (no hay suscripción vigente que
-// reemplazar). Guarda el email usado para poder comparar en reintentos.
-export async function setSubscriptionPending(
-  tenantId: string,
-  mpSubscriptionId: string,
-  payerEmail: string,
-): Promise<void> {
-  await db
-    .update(tenants)
-    // Limpiamos subscriptionEndsAt: si venía de una cancelación a fin de período,
-    // reactivar deja sin efecto ese vencimiento programado. Limpiamos también
-    // cualquier pending de reemplazo previa (esta alta la reemplaza).
-    .set({
-      mpSubscriptionId,
-      subscriptionStatus: 'pending',
-      subscriptionEndsAt: null,
-      mpPendingSubscriptionId: null,
-      mpPendingPayerEmail: payerEmail,
-      mpPendingCreatedAt: new Date(),
-    })
-    .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Reemplazo (cambio de tarjeta / reactivación): guarda la nueva preapproval
-// pending "en vuelo" SIN tocar la suscripción vigente. Cuando MP la autorice, el
-// webhook la promociona a mp_subscription_id y cancela la anterior.
+// Guarda una preapproval pending "en vuelo" (alta nueva, reactivación o cambio
+// de tarjeta) SIN tocar el estado vigente del tenant. El estado real solo cambia
+// cuando MP autoriza: el webhook la promociona a mp_subscription_id (y cancela la
+// anterior si la había). Guarda el email usado para poder comparar en reintentos.
 export async function setPendingReplacement(
   tenantId: string,
   pendingSubscriptionId: string,
@@ -186,25 +147,6 @@ export async function setCanceledAtPeriodEnd(tenantId: string, endsAt: Date): Pr
   invalidateTenantCache(tenantId);
 }
 
-// Descarta una pending de ALTA NUEVA abandonada (nunca autorizada): borra el id
-// pending de mp_subscription_id y vuelve subscriptionStatus a null, dejando al
-// tenant como estaba antes de intentar suscribirse (plan sin cambios) para que
-// pueda reintentar. Guard por subscription_status='pending' para no tocar una
-// suscripción ya activa por una carrera. Lo usa el cron de conciliación.
-export async function resetAbandonedNewPending(tenantId: string): Promise<void> {
-  await db
-    .update(tenants)
-    .set({
-      mpSubscriptionId: null,
-      subscriptionStatus: null,
-      mpPendingSubscriptionId: null,
-      mpPendingPayerEmail: null,
-      mpPendingCreatedAt: null,
-    })
-    .where(and(eq(tenants.id, tenantId), eq(tenants.subscriptionStatus, 'pending')));
-  invalidateTenantCache(tenantId);
-}
-
 // Busca el tenant asociado a una suscripción de MP (usado por el webhook).
 // Matchea tanto la suscripción vigente (mp_subscription_id) como una pending en
 // vuelo (mp_pending_subscription_id): el evento `authorized` de una pending llega
@@ -240,98 +182,6 @@ export async function attachSubscriptionId(
     .set({ mpSubscriptionId })
     .where(and(eq(tenants.id, tenantId), isNull(tenants.mpSubscriptionId)));
   invalidateTenantCache(tenantId);
-}
-
-// ─── Modelo "cobro propio" (Payments API) ────────────────────────────────────
-
-// Guarda las referencias de la tarjeta guardada en MP (nunca el PAN).
-export async function setCardRefs(
-  tenantId: string,
-  mpCustomerId: string,
-  mpCardId: string,
-): Promise<void> {
-  await db
-    .update(tenants)
-    .set({ mpCustomerId, mpCardId })
-    .where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Aplica un patch de la máquina de estados al tenant (idempotente: valores
-// absolutos). Patch vacío = no-op (p. ej. rechazo del primer cobro / duplicado).
-export async function applyTenantChargePatch(
-  tenantId: string,
-  patch: TenantChargePatch,
-): Promise<void> {
-  if (Object.keys(patch).length === 0) return;
-  await db.update(tenants).set(patch).where(eq(tenants.id, tenantId));
-  invalidateTenantCache(tenantId);
-}
-
-// Registra un intento de cobro. El unique de idempotency_key evita duplicar el
-// cobro ante reintentos del cron/webhook: devuelve false si ya existía.
-export async function recordCharge(input: {
-  tenantId: string;
-  mpPaymentId: string | null;
-  amount: number;
-  periodStart: Date | null;
-  status: string;
-  statusDetail: string | null;
-  kind: string;
-  idempotencyKey: string;
-}): Promise<boolean> {
-  const rows = await db
-    .insert(billingCharges)
-    .values(input)
-    .onConflictDoNothing({ target: billingCharges.idempotencyKey })
-    .returning({ id: billingCharges.id });
-  return rows.length > 0;
-}
-
-// Estado actual de un cobro por su payment id (para que el webhook no re-aplique
-// la máquina de estados sobre un cobro ya resuelto sincrónicamente).
-export async function findChargeStatusByPaymentId(mpPaymentId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ status: billingCharges.status })
-    .from(billingCharges)
-    .where(eq(billingCharges.mpPaymentId, mpPaymentId))
-    .limit(1);
-  return row?.status ?? null;
-}
-
-// Actualiza el estado de un cobro por su payment id (confirmación asíncrona del
-// webhook: in_process → approved/rejected).
-export async function updateChargeByPaymentId(
-  mpPaymentId: string,
-  status: string,
-  statusDetail: string | null,
-): Promise<void> {
-  await db
-    .update(billingCharges)
-    .set({ status, statusDetail })
-    .where(eq(billingCharges.mpPaymentId, mpPaymentId));
-}
-
-// Tenants a cobrar hoy: con próximo cobro vencido, tarjeta guardada, y con acceso
-// vigente (active=true) — durante la gracia se reintenta; una vez que
-// past-due-enforcement corta el acceso (active=false), DEJAMOS de cobrar: la
-// recuperación pasa a ser manual (el tenant cambia la tarjeta → cobro inmediato),
-// para no debitar indefinidamente una cuenta ya bloqueada.
-export async function findDueForCharge(now: Date, limit = 500): Promise<Tenant[]> {
-  return db
-    .select()
-    .from(tenants)
-    .where(
-      and(
-        eq(tenants.active, true),
-        isNotNull(tenants.nextChargeAt),
-        lte(tenants.nextChargeAt, now),
-        isNotNull(tenants.mpCustomerId),
-        isNotNull(tenants.mpCardId),
-        or(eq(tenants.subscriptionStatus, 'active'), eq(tenants.subscriptionStatus, 'past_due')),
-      ),
-    )
-    .limit(limit);
 }
 
 // Busca el tenant por su id. Se usa como fallback de matching del webhook por
