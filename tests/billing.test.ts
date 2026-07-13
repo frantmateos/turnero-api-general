@@ -158,7 +158,7 @@ describe('Billing subscribe (checkout hosteado)', () => {
   it('creates a pending preapproval and returns initPoint', async () => {
     await setTenant({ plan: 'trial', subscriptionStatus: null, active: true, mpSubscriptionId: null, mpPendingSubscriptionId: null });
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), { payerEmail: 'pagador@gmail.com' });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
     expect(res.statusCode).toBe(200);
     expect(res.json().data.status).toBe('pending');
     expect(res.json().data.initPoint).toBe('https://mp/checkout');
@@ -166,26 +166,17 @@ describe('Billing subscribe (checkout hosteado)', () => {
     const t = await getTenant();
     expect(t.mpSubscriptionId).toBe('mp-sub-NEW');
     expect(t.subscriptionStatus).toBe('pending');
-    expect(t.mpPendingPayerEmail).toBe('pagador@gmail.com');
     expect(t.plan).toBe('trial'); // sin acceso hasta que el webhook autorice
   });
 
-  it('defaults payerEmail to the account email when not provided', async () => {
-    await setTenant({ plan: 'trial', subscriptionStatus: null, active: true, mpSubscriptionId: null, mpPendingSubscriptionId: null });
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), {});
-    expect(res.statusCode).toBe(200);
-    const t = await getTenant();
-    expect(t.mpPendingPayerEmail).toBe(OWNER_EMAIL);
-  });
-
-  it('reuses the in-flight pending init_point instead of creating a new one (same email)', async () => {
+  it('reuses the in-flight pending init_point instead of creating a new one', async () => {
     await setTenant({
       plan: 'trial', subscriptionStatus: 'pending', active: true,
-      mpSubscriptionId: 'mp-sub-NEW', mpPendingPayerEmail: 'pagador@gmail.com',
+      mpSubscriptionId: 'mp-sub-NEW',
     });
     mp.subStatus = 'pending';
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), { payerEmail: 'pagador@gmail.com' });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
     expect(res.statusCode).toBe(200);
     expect(res.json().data.initPoint).toBe('https://mp/checkout');
     // No se creó una preapproval nueva: se reutilizó la en vuelo.
@@ -195,11 +186,11 @@ describe('Billing subscribe (checkout hosteado)', () => {
   it('activates immediately if the in-flight pending is already authorized', async () => {
     await setTenant({
       plan: 'trial', subscriptionStatus: 'pending', active: true,
-      mpSubscriptionId: 'mp-sub-NEW', mpPendingPayerEmail: 'pagador@gmail.com',
+      mpSubscriptionId: 'mp-sub-NEW',
     });
     mp.subStatus = 'authorized';
 
-    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'), { payerEmail: 'pagador@gmail.com' });
+    const res = await reqAs(ownerToken, 'POST', billingUrl('/subscribe'));
     expect(res.statusCode).toBe(200);
     expect(res.json().data.status).toBe('active');
 

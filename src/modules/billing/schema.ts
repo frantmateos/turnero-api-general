@@ -1,16 +1,11 @@
 import { Type } from '@sinclair/typebox';
 import { DataResponse, IsoDateTime, Nullable } from '../../lib/schemas.js';
 
-// Checkout hosteado: el backend crea una preapproval `pending` en MP y devuelve
-// el init_point al que el frontend redirige. La tarjeta la carga el pagador en el
-// sitio de MP; la app nunca ve datos ni token de tarjeta.
-
-// `payerEmail` (opcional) es el email con el que el pagador va a completar el
-// checkout de MP — DEBE coincidir con el de su cuenta MP. Si no se envía, el
-// backend usa el email de la cuenta Kangu del usuario.
-export const SubscribeBody = Type.Object({
-  payerEmail: Type.Optional(Type.String({ maxLength: 254 })),
-});
+// Checkout hosteado con plan asociado: el backend crea una preapproval `pending`
+// asociada al plan de MP y devuelve el init_point al que el frontend redirige. El
+// pagador inicia sesión (o continúa como invitado) y carga la tarjeta en el sitio
+// de MP; la app nunca ve datos ni token de tarjeta ni pide el email del pagador.
+// Por eso el alta/cambio de tarjeta no lleva body.
 
 // `pending`: se creó la preapproval y hay un `initPoint` al que redirigir.
 // `active`: una pending en vuelo ya estaba autorizada y se activó (sin redirect).

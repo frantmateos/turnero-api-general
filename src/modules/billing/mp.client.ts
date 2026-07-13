@@ -137,31 +137,41 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-// Crea una suscripción (preapproval) en `pending` SIN card_token y devuelve el
-// `init_point`: el pagador se redirige al checkout hosteado de MercadoPago y
-// carga la tarjeta allá (la app nunca ve ni un token de tarjeta). Esto evita el
-// rechazo sistemático del antifraude que sufre la autorización server-to-server
-// con card_token. El débito recurrente (auto_recurring mensual) queda asociado a
-// la tarjeta que el pagador cargue en MP; cada cobro se confirma por webhook.
+// Crea una suscripción (preapproval) ASOCIADA AL PLAN (`preapproval_plan_id`) en
+// `pending` SIN card_token y devuelve el `init_point`: el pagador se redirige al
+// checkout hosteado de MercadoPago, inicia sesión (o continúa como invitado) y
+// carga la tarjeta allá (la app nunca ve ni un token de tarjeta). MP pasa a ser
+// el motor de recurrencia: debita mes a mes y reintenta los rechazos solo; cada
+// cobro se confirma por webhook (`subscription_authorized_payment`).
 //
-// `payer_email` es OBLIGATORIO y MP exige que el email con el que el pagador
-// complete el checkout (logueado o como invitado) coincida exactamente con este
-// valor; si no coincide, MP cancela. Por eso el email lo indica el propio
-// pagador (puede diferir del email de su cuenta Kangu).
+// Al asociarla a un plan NO enviamos `payer_email`: el pagador se identifica en
+// el checkout, así que desaparece la exigencia de que el email coincida con el de
+// la suscripción (el modelo `pending` sin plan sí la exigía). El tenant se mapea
+// por `external_reference`.
 //
-// Doc oficial (verificado):
-//   https://www.mercadopago.com.ar/developers/en/reference/subscriptions/_preapproval/post
-//   https://www.mercadopago.com.br/developers/en/docs/subscriptions/integration-configuration/subscription-no-associated-plan/pending-payments
+// NOTA (validar en sandbox): que `/preapproval` con `preapproval_plan_id` +
+// `status: pending` y SIN `payer_email` devuelva `init_point` está sujeto al
+// spike de validación del plan de migración. Si MP lo exigiera, el fallback es
+// volver a enviar `payer_email` o usar el link genérico del plan.
+//
+// Doc oficial:
+//   https://www.mercadopago.com.ar/developers/es/reference/subscriptions/_preapproval/post
+//   https://www.mercadopago.com/developers/es/docs/subscriptions/integration-configuration/subscription-associated-plan
 export async function createPendingSubscription(
   tenantId: string,
-  payerEmail: string,
 ): Promise<{ subscriptionId: string; initPoint: string; status: MpPreapprovalStatus }> {
+  const planId = config.mpPreapprovalPlanId;
+  if (!planId) {
+    log.error({ op: '/preapproval' }, 'MP_PREAPPROVAL_PLAN_ID no configurado: no se puede crear la suscripción');
+    throw new AppError(500, 'MP_NOT_CONFIGURED', 'MercadoPago no está configurado');
+  }
   const sub = await mpFetch<MpPreapproval>('/preapproval', {
     method: 'POST',
     // Clave de idempotencia única por intento: evita preapprovals duplicadas si
     // la request se reintenta (timeout/red).
     headers: { 'X-Idempotency-Key': randomUUID() },
     body: JSON.stringify({
+      preapproval_plan_id: planId,
       reason: 'Kangu - Plan mensual',
       auto_recurring: {
         frequency: 1,
@@ -170,10 +180,10 @@ export async function createPendingSubscription(
         currency_id: 'ARS',
       },
       back_url: `${config.appUrl}/${tenantId}/settings/billing?from=mp`,
-      payer_email: payerEmail,
       external_reference: tenantId,
       status: 'pending',
-      // Sin card_token_id: el medio de pago se define en el checkout hosteado.
+      // Sin card_token_id ni payer_email: el pagador define email y tarjeta en el
+      // checkout hosteado del plan (logueado o como invitado).
     }),
   });
 

@@ -98,6 +98,11 @@ export const config = {
   // MercadoPago — opcional en dev/test, requerido en prod para billing
   mpAccessToken: mpVar('MP_ACCESS_TOKEN'),
   mpWebhookSecret: mpVar('MP_WEBHOOK_SECRET'),
+  // Id del plan de suscripción (`preapproval_plan`) creado una sola vez en la
+  // cuenta de MP. Cada suscripción de un tenant se crea asociada a este plan; MP
+  // pasa a ser el motor de recurrencia (débito mensual + reintentos). Requerido
+  // en prod; en dev/test es opcional (los tests mockean el cliente de MP).
+  mpPreapprovalPlanId: mpVar('MP_PREAPPROVAL_PLAN_ID'),
   mpPlanAmountArs: validatedPlanAmount(),
 } as const;
 

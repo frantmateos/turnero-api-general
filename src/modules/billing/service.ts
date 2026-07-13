@@ -15,7 +15,6 @@ import {
   setPendingReplacement,
   clearPendingReplacement,
   findPaymentMethod,
-  findUserEmail,
 } from './repository.js';
 
 import { GRACE_DAYS } from './constants.js';
@@ -29,33 +28,9 @@ const SUBSCRIBABLE_PLANS = new Set(['trial', 'expired', 'canceled']);
 // creamos una nueva `pending`, así el cobro queda ligado a un único id.
 const REACTIVATABLE_PLANS = new Set(['past_due', 'paused']);
 
-// Valida que el email tenga formato usable por MP: un `@` y un punto posterior.
-function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
 // Resultado común de iniciar/reactivar: `pending` con un init_point al que
 // redirigir al pagador, o `active` si la pending en vuelo ya estaba autorizada.
 export type PendingResult = { status: 'pending' | 'active'; initPoint?: string };
-
-// Resuelve el email del pagador para MP. El pagador puede indicar un email
-// distinto al de su cuenta Kangu (es el email con el que va a completar el
-// checkout de MP y DEBE coincidir); si no indica ninguno, usamos el de su
-// cuenta. Se valida el formato en ambos casos.
-async function resolvePayerEmail(payerEmailInput: string | undefined, userId: string): Promise<string> {
-  const provided = payerEmailInput?.trim();
-  if (provided) {
-    if (!isValidEmail(provided)) {
-      throw Errors.badRequest('El email de Mercado Pago no es válido', 'INVALID_PAYER_EMAIL');
-    }
-    return provided;
-  }
-  const userEmail = await findUserEmail(userId);
-  if (!userEmail || !isValidEmail(userEmail)) {
-    throw Errors.badRequest('Tu cuenta no tiene un email válido para procesar el pago', 'INVALID_PAYER_EMAIL');
-  }
-  return userEmail;
-}
 
 // Promociona una pending ya autorizada a suscripción vigente y cancela la
 // anterior si la había (reemplazo). `setSubscriptionActive` fija la pending como
@@ -75,18 +50,18 @@ async function finalizeAuthorizedPending(
   }
 }
 
-// Núcleo del flujo hosteado: garantiza una preapproval `pending` con init_point
-// para redirigir al pagador, con idempotencia sobre la pending "en vuelo".
+// Núcleo del flujo hosteado con plan: garantiza una preapproval `pending` con
+// init_point para redirigir al pagador, con idempotencia sobre la pending "en
+// vuelo".
 //  - `mode: 'new'`     → la pending queda como suscripción del tenant (alta).
 //  - `mode: 'replacement'` → la pending queda "en vuelo" sin tocar la vigente
 //    (cambio de tarjeta / reactivación); el webhook la promociona al autorizarse.
-// Si ya había una pending en vuelo con el MISMO email: si en MP sigue `pending`
-// se reutiliza su init_point; si ya está `authorized`, se promociona y se
-// devuelve `active`. Si el email cambió (o la pending no es reutilizable), se
-// cancela la vieja y se crea una nueva.
+// Si ya había una pending en vuelo: si en MP sigue `pending` se reutiliza su
+// init_point; si ya está `authorized`, se promociona y se devuelve `active`; si
+// no es reutilizable (cancelled/paused/sin init_point), se cancela y se crea una
+// nueva. Con el plan asociado no hay email del pagador que comparar.
 async function ensurePending(
   tenant: Tenant,
-  payerEmail: string,
   mode: 'new' | 'replacement',
   log: FastifyBaseLogger,
 ): Promise<PendingResult> {
@@ -95,46 +70,40 @@ async function ensurePending(
     (tenant.subscriptionStatus === 'pending' ? tenant.mpSubscriptionId : null);
 
   if (inFlightPendingId) {
-    const sameEmail = !tenant.mpPendingPayerEmail || tenant.mpPendingPayerEmail === payerEmail;
-    if (sameEmail) {
-      const sub = await getSubscription(inFlightPendingId).catch(() => null);
-      if (sub?.status === 'authorized') {
-        await finalizeAuthorizedPending(tenant, inFlightPendingId, log);
-        log.info({ tenantId: tenant.id, subscriptionId: inFlightPendingId }, 'Pending en vuelo ya autorizada: activada');
-        return { status: 'active' };
-      }
-      if (sub?.status === 'pending' && sub.init_point) {
-        log.info({ tenantId: tenant.id, subscriptionId: inFlightPendingId }, 'Reutilizando init_point de la pending en vuelo');
-        return { status: 'pending', initPoint: sub.init_point };
-      }
+    const sub = await getSubscription(inFlightPendingId).catch(() => null);
+    if (sub?.status === 'authorized') {
+      await finalizeAuthorizedPending(tenant, inFlightPendingId, log);
+      log.info({ tenantId: tenant.id, subscriptionId: inFlightPendingId }, 'Pending en vuelo ya autorizada: activada');
+      return { status: 'active' };
     }
-    // Email distinto, o pending no reutilizable (cancelled/paused/sin init_point):
-    // cancelamos la vieja pending para no dejar preapprovals huérfanas y creamos
-    // una nueva más abajo.
+    if (sub?.status === 'pending' && sub.init_point) {
+      log.info({ tenantId: tenant.id, subscriptionId: inFlightPendingId }, 'Reutilizando init_point de la pending en vuelo');
+      return { status: 'pending', initPoint: sub.init_point };
+    }
+    // Pending no reutilizable (cancelled/paused/sin init_point): cancelamos la
+    // vieja para no dejar preapprovals huérfanas y creamos una nueva más abajo.
     await cancelSubscription(inFlightPendingId).catch((err) =>
       log.warn({ err, tenantId: tenant.id, pendingId: inFlightPendingId }, 'No se pudo cancelar la pending previa'),
     );
   }
 
-  const { subscriptionId, initPoint } = await createPendingSubscription(tenant.id, payerEmail);
+  const { subscriptionId, initPoint } = await createPendingSubscription(tenant.id);
   if (mode === 'new') {
-    await setSubscriptionPending(tenant.id, subscriptionId, payerEmail);
+    await setSubscriptionPending(tenant.id, subscriptionId);
   } else {
-    await setPendingReplacement(tenant.id, subscriptionId, payerEmail);
+    await setPendingReplacement(tenant.id, subscriptionId);
   }
   log.info({ tenantId: tenant.id, subscriptionId, mode }, 'Preapproval pending creada; redirigiendo al checkout de MP');
   return { status: 'pending', initPoint };
 }
 
-// Inicia (o reactiva) la suscripción con checkout hosteado de MercadoPago: crea
-// una preapproval `pending` SIN tarjeta y devuelve el init_point al que el
-// frontend redirige al pagador para que cargue la tarjeta en el sitio de MP. La
-// app nunca ve datos ni token de tarjeta. La confirmación de cada cobro llega
-// por webhook; el acceso se habilita al pasar la suscripción a `active`.
-//
-// `payerEmail` (opcional) es el email con el que el pagador va a completar el
-// checkout de MP (puede diferir de su email de Kangu, pero DEBE coincidir con el
-// que use en MP); si no se indica, se usa el de su cuenta.
+// Inicia (o reactiva) la suscripción con el checkout hosteado del plan de
+// MercadoPago: crea una preapproval `pending` asociada al plan (SIN tarjeta) y
+// devuelve el init_point al que el frontend redirige al pagador para que inicie
+// sesión (o continúe como invitado) y cargue la tarjeta en el sitio de MP. La
+// app nunca ve datos ni token de tarjeta ni pide el email del pagador. La
+// confirmación de cada cobro llega por webhook; el acceso se habilita al pasar la
+// suscripción a `active`.
 //
 // Casos cubiertos con el mismo endpoint:
 //  - Alta nueva (trial/expired/canceled/cancelada-a-fin-de-período): la pending
@@ -144,8 +113,6 @@ async function ensurePending(
 //    autorizarse (mode 'replacement').
 export async function subscribe(
   tenant: Tenant,
-  userId: string,
-  payerEmailInput: string | undefined,
   log: FastifyBaseLogger,
 ): Promise<PendingResult> {
   // Cancelación a fin de período: sigue con plan 'active' y acceso vigente, pero
@@ -158,8 +125,7 @@ export async function subscribe(
     throw Errors.conflict('El consultorio ya tiene una suscripción activa', 'ALREADY_SUBSCRIBED');
   }
 
-  const payerEmail = await resolvePayerEmail(payerEmailInput, userId);
-  return ensurePending(tenant, payerEmail, isReactivation ? 'replacement' : 'new', log);
+  return ensurePending(tenant, isReactivation ? 'replacement' : 'new', log);
 }
 
 // Cambia la tarjeta del débito con la suscripción activa (tarjeta por vencer,
@@ -169,15 +135,12 @@ export async function subscribe(
 // subscribe.
 export async function updatePaymentMethod(
   tenant: Tenant,
-  payerEmailInput: string | undefined,
-  userId: string,
   log: FastifyBaseLogger,
 ): Promise<PendingResult> {
   if (!tenant.mpSubscriptionId || tenant.subscriptionStatus !== 'active') {
     throw Errors.conflict('No hay una suscripción activa para actualizar', 'NO_SUBSCRIPTION');
   }
-  const payerEmail = await resolvePayerEmail(payerEmailInput, userId);
-  return ensurePending(tenant, payerEmail, 'replacement', log);
+  return ensurePending(tenant, 'replacement', log);
 }
 
 // Cancela la suscripción "a fin de período": cancela la preapproval en MP (cero

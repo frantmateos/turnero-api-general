@@ -10,17 +10,6 @@ import {
 } from '../../db/global/schema.js';
 import { invalidateTenantCache } from '../../lib/tenant.js';
 
-// Email del usuario autenticado, usado como payer_email de la preapproval. El
-// JWT no lo incluye, así que lo leemos de la fila del usuario.
-export async function findUserEmail(userId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ email: users.email })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  return row?.email ?? null;
-}
-
 // Contacto del owner del tenant, para avisos de billing (dunning). El webhook no
 // tiene un usuario en contexto, así que resuelve el owner por tenant.
 export async function findTenantOwnerContact(
@@ -62,11 +51,10 @@ export interface PaymentMethodData {
 // Alta nueva: guarda el id de la preapproval pending como suscripción del tenant
 // y deja el estado en pending hasta que el webhook confirme la autorización. La
 // pending vive directo en mp_subscription_id (no hay suscripción vigente que
-// reemplazar). Guarda el email usado para poder comparar en reintentos.
+// reemplazar).
 export async function setSubscriptionPending(
   tenantId: string,
   mpSubscriptionId: string,
-  payerEmail: string,
 ): Promise<void> {
   await db
     .update(tenants)
@@ -78,7 +66,7 @@ export async function setSubscriptionPending(
       subscriptionStatus: 'pending',
       subscriptionEndsAt: null,
       mpPendingSubscriptionId: null,
-      mpPendingPayerEmail: payerEmail,
+      mpPendingPayerEmail: null,
       mpPendingCreatedAt: new Date(),
     })
     .where(eq(tenants.id, tenantId));
@@ -91,13 +79,12 @@ export async function setSubscriptionPending(
 export async function setPendingReplacement(
   tenantId: string,
   pendingSubscriptionId: string,
-  payerEmail: string,
 ): Promise<void> {
   await db
     .update(tenants)
     .set({
       mpPendingSubscriptionId: pendingSubscriptionId,
-      mpPendingPayerEmail: payerEmail,
+      mpPendingPayerEmail: null,
       mpPendingCreatedAt: new Date(),
     })
     .where(eq(tenants.id, tenantId));

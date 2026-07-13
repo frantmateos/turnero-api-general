@@ -6,7 +6,6 @@ import { ErrorResponse } from '../../lib/schemas.js';
 import {
   BillingStatusResponse,
   CancelResponse,
-  SubscribeBody,
   SubscribeResponse,
   UpdatePaymentMethodResponse,
 } from './schema.js';
@@ -30,7 +29,6 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       preHandler: billingGuard,
       config: { rateLimit: subscribeRateLimit },
       schema: {
-        body: SubscribeBody,
         response: {
           200: SubscribeResponse,
           400: ErrorResponse,
@@ -40,7 +38,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.subscribe(req.tenant!, req.user.userId, req.body.payerEmail, req.log),
+      data: await service.subscribe(req.tenant!, req.log),
     }),
   );
 
@@ -52,7 +50,6 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       preHandler: billingGuard,
       config: { rateLimit: subscribeRateLimit },
       schema: {
-        body: SubscribeBody,
         response: {
           200: UpdatePaymentMethodResponse,
           400: ErrorResponse,
@@ -62,7 +59,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.updatePaymentMethod(req.tenant!, req.body.payerEmail, req.user.userId, req.log),
+      data: await service.updatePaymentMethod(req.tenant!, req.log),
     }),
   );
 
