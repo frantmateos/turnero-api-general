@@ -4,12 +4,9 @@ ALTER TABLE "tenant_payment_method" DISABLE ROW LEVEL SECURITY;--> statement-bre
 DROP TABLE "billing_charges" CASCADE;--> statement-breakpoint
 DROP TABLE "mp_webhook_events" CASCADE;--> statement-breakpoint
 DROP TABLE "tenant_payment_method" CASCADE;--> statement-breakpoint
-DROP INDEX "idx_tenants_mp_subscription_id";--> statement-breakpoint
 DROP INDEX "idx_tenants_mp_pending_subscription_id";--> statement-breakpoint
 ALTER TABLE "tenants" DROP COLUMN "plan";--> statement-breakpoint
 ALTER TABLE "tenants" DROP COLUMN "trial_ends_at";--> statement-breakpoint
-ALTER TABLE "tenants" DROP COLUMN "mp_subscription_id";--> statement-breakpoint
-ALTER TABLE "tenants" DROP COLUMN "subscription_status";--> statement-breakpoint
 ALTER TABLE "tenants" DROP COLUMN "mp_pending_subscription_id";--> statement-breakpoint
 ALTER TABLE "tenants" DROP COLUMN "mp_pending_payer_email";--> statement-breakpoint
 ALTER TABLE "tenants" DROP COLUMN "mp_pending_created_at";--> statement-breakpoint

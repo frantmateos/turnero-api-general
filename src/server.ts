@@ -31,6 +31,8 @@ import { packageTemplatesRoutes } from './modules/package-templates/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
 import { salesRoutes } from './modules/sales/router.js';
+import { billingRoutes } from './modules/billing/router.js';
+import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -130,6 +132,9 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get('/health', async () => ({ status: 'ok' }));
 
+  // Webhook público de MercadoPago — sin auth ni resolveTenant, fuera de /api/v1.
+  await app.register(mercadopagoWebhookRoutes);
+
   if (config.googleClientId && config.googleClientSecret) {
     await registerGoogleOAuth(app);
   }
@@ -169,6 +174,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(cashRegisterRoutes);
           await tenantInstance.register(reportsRoutes);
           await tenantInstance.register(settingsRoutes);
+          await tenantInstance.register(billingRoutes);
         },
         { prefix: '/:tenantId' },
       );

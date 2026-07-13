@@ -85,6 +85,13 @@ export function requireTenantDb(req: FastifyRequest): TenantDb {
   return req.tenantDb;
 }
 
+export function requireTenant(req: FastifyRequest): NonNullable<FastifyRequest['tenant']> {
+  if (!req.tenant) {
+    throw new AppError(500, 'TENANT_MISSING', 'El contexto de tenant no fue resuelto');
+  }
+  return req.tenant;
+}
+
 // Resolves localDate from the request body/query, falling back to CURRENT_DATE
 // on the tenant's pool (timezone: America/Argentina/Buenos_Aires).
 export async function resolveLocalDate(req: FastifyRequest, provided?: string): Promise<string> {

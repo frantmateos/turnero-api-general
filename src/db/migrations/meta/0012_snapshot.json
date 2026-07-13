@@ -1,5 +1,5 @@
 {
-  "id": "9e9d7f2a-5127-4fcf-b56c-390f11fa9d3c",
+  "id": "cdd3680b-faf2-4628-b237-0474c28c7b94",
   "prevId": "61f340f9-4e84-455a-acad-2bd91ed21cea",
   "version": "7",
   "dialect": "postgresql",
@@ -156,9 +156,37 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "mp_subscription_id": {
+          "name": "mp_subscription_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subscription_status": {
+          "name": "subscription_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "idx_tenants_mp_subscription_id": {
+          "name": "idx_tenants_mp_subscription_id",
+          "columns": [
+            {
+              "expression": "mp_subscription_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {

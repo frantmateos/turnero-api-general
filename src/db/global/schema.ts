@@ -16,7 +16,15 @@ export const tenants = pgTable('tenants', {
   active: boolean('active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   slug: text('slug').unique().notNull(),
-});
+  // Suscripción MP (checkout hosteado). `mpSubscriptionId` guarda el id del
+  // preapproval; `subscriptionStatus` su estado. El webhook los sincroniza.
+  // No gatea el acceso todavía (solo tracking).
+  mpSubscriptionId: text('mp_subscription_id'),
+  subscriptionStatus: text('subscription_status'), // pending | authorized | paused | cancelled
+}, (t) => [
+  // El webhook resuelve el tenant por el id del preapproval en cada evento.
+  index('idx_tenants_mp_subscription_id').on(t.mpSubscriptionId),
+]);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
