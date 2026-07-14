@@ -1,6 +1,6 @@
 [build]
 builder = "nixpacks"
-buildCommand = "pnpm install --frozen-lockfile && pnpm build"
+buildCommand = "pnpm install --frozen-lockfile --prod=false && pnpm build"
 
 [deploy]
 startCommand = "pnpm db:migrate && pnpm db:tenant-migrate && node dist/server.js"
