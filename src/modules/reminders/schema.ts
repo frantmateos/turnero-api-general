@@ -74,6 +74,7 @@ export const ReminderTemplateItem = Type.Object({
   preview: Type.String(),
   buttons: Type.Object({ yes: Type.String(), no: Type.String() }),
   requiresCancellationCutoff: Type.Boolean(),
+  requiresContactPhone: Type.Boolean(),
 });
 
 export const ReminderTemplatesResponse = DataResponse(Type.Array(ReminderTemplateItem));

@@ -13,15 +13,24 @@ const REMINDER_TZ = 'America/Argentina/Buenos_Aires';
 // permite enviar plantillas pre-aprobadas). `preview` y `buttons` se exponen
 // al frontend para mostrar cómo se ve el mensaje.
 // Variables (en orden): 1 cliente, 2 servicio, 3 fecha, 4 hora, 5 clínica.
+// Meta exige variables posicionales sin huecos, así que las variables extra se
+// agregan al final EN EL ORDEN de los flags de abajo (ver buildReminderRequestBody):
+//   - requiresCancellationCutoff → hora límite de cancelación
+//   - requiresContactPhone       → teléfono de contacto del consultorio
+// Por eso el teléfono es {{6}} en `formal` (sin cutoff) y {{7}} en
+// `formal_cancellation` (con cutoff en {{6}}).
 export interface ReminderTemplate {
   key: string;
   metaName: string;
   language: string;
   preview: string;
   buttons: { yes: string; no: string };
-  // Cuando es true la plantilla lleva una 6ª variable extra ({cancelacion}):
+  // Cuando es true la plantilla lleva una variable extra ({cancelacion}):
   // la hora límite de cancelación que cada consultorio configura en settings.
   requiresCancellationCutoff?: boolean;
+  // Cuando es true la plantilla lleva una variable extra ({telefono}): el
+  // teléfono de contacto que cada consultorio configura en settings (requerido).
+  requiresContactPhone?: boolean;
 }
 
 export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
@@ -38,8 +47,9 @@ export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
     metaName: 'reminder_formal',
     language: 'es_AR',
     preview:
-      'Hola {cliente}, le recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}. Muchas gracias.',
+      'Hola {cliente}, le recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}. Muchas gracias.\n\nAnte cualquier consulta, puede comunicarse al {telefono}. ¡Muchas gracias!',
     buttons: { yes: 'Sí, asistiré', no: 'No podré asistir' },
+    requiresContactPhone: true,
   },
   short: {
     key: 'short',
@@ -51,12 +61,15 @@ export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
   },
   formal_cancellation: {
     key: 'formal_cancellation',
-    metaName: 'reminder_cancelacion',
+    // v2: el `reminder_cancelacion` original quedó PENDING y no es editable;
+    // la versión con teléfono de contacto ({{7}}) va bajo un nombre nuevo.
+    metaName: 'reminder_cancelacion_v2',
     language: 'es_AR',
     preview:
-      'Hola {cliente},\n\nLe recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}.\n\nLe informamos que las cancelaciones solo se aceptan hasta las {cancelacion} hs del día anterior al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.',
+      'Hola {cliente},\n\nLe recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}.\n\nLe informamos que las cancelaciones solo se aceptan hasta las {cancelacion} hs del día anterior al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.\n\nAnte cualquier consulta, puede comunicarse al {telefono}. ¡Muchas gracias!',
     buttons: { yes: 'Sí, asistiré', no: 'No podré asistir' },
     requiresCancellationCutoff: true,
+    requiresContactPhone: true,
   },
 };
 
@@ -138,6 +151,9 @@ export interface ReminderMessageData {
   treatmentName: string | null;
   // Hora límite de cancelación (solo para plantillas con requiresCancellationCutoff).
   cancellationCutoff?: string | null;
+  // Teléfono de contacto del consultorio (solo para plantillas con
+  // requiresContactPhone). El job garantiza que no llegue vacío.
+  contactPhone?: string | null;
 }
 
 // Valor por defecto de la hora límite de cancelación si el consultorio eligió
@@ -172,12 +188,22 @@ export function buildReminderRequestBody(
     { type: 'text', text: hora },
     { type: 'text', text: data.clinicName || 'nuestro consultorio' },
   ];
-  // 6ª variable: la hora límite de cancelación. Solo se agrega en las plantillas
-  // que la declaran, para que la cantidad de params coincida con la de Meta.
+  // Variables extra al final, EN ESTE ORDEN (debe coincidir con el orden de las
+  // variables de la plantilla aprobada en Meta y con los flags de la interface).
+  // 1) Hora límite de cancelación. Solo en plantillas que la declaran.
   if (template.requiresCancellationCutoff) {
     bodyParameters.push({
       type: 'text',
       text: data.cancellationCutoff || DEFAULT_CANCELLATION_CUTOFF,
+    });
+  }
+  // 2) Teléfono de contacto. Solo en plantillas que lo declaran. El job no envía
+  // si falta (ver sendOne), pero se deja un fallback defensivo para no mandar un
+  // parámetro vacío que Meta rechazaría (132000).
+  if (template.requiresContactPhone) {
+    bodyParameters.push({
+      type: 'text',
+      text: data.contactPhone || 'el consultorio',
     });
   }
 

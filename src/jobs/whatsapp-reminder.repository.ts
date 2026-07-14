@@ -17,6 +17,8 @@ export interface WhatsappReminderSettings {
   clinicName: string;
   /** Hora límite de cancelación (variable {cancelacion} de la plantilla con política). */
   cancellationCutoff: string;
+  /** Teléfono de contacto (variable {telefono} de las plantillas que lo requieren); '' si no está configurado. */
+  contactPhone: string;
   /** Cupo mensual propio del tenant; null = usa el default de plataforma. */
   monthlyLimitOverride: number | null;
 }
@@ -30,6 +32,7 @@ export async function getWhatsappReminderSettings(client: Sql): Promise<Whatsapp
       'whatsapp_reminder_offsets',
       'whatsapp_country_code',
       'whatsapp_cancellation_cutoff',
+      'whatsapp_contact_phone',
       'whatsapp_monthly_limit',
       'clinic_name'
     )
@@ -49,6 +52,7 @@ export async function getWhatsappReminderSettings(client: Sql): Promise<Whatsapp
     countryCode: map['whatsapp_country_code'] || '54',
     clinicName: map['clinic_name'] ?? '',
     cancellationCutoff: map['whatsapp_cancellation_cutoff'] || '20',
+    contactPhone: map['whatsapp_contact_phone'] ?? '',
     monthlyLimitOverride,
   };
 }

@@ -6,6 +6,7 @@ import { moduleLogger } from '../lib/logger.js';
 import { normalizePhoneForWhatsApp } from '../lib/phone.js';
 import {
   isWhatsAppConfigured,
+  resolveTemplate,
   sendAppointmentReminder,
   WhatsAppSendError,
 } from '../lib/whatsapp.js';
@@ -28,6 +29,12 @@ import {
 const log = moduleLogger('whatsapp-reminder');
 const SEND_BATCH_SIZE = 5;
 const TENANT_CONCURRENCY = 8; // evita abrir un pool por tenant en simultáneo
+// Tolerancia para considerar "vencido" un offset: más que el intervalo del
+// cron (10 min) para absorber una corrida perdida, pero acotada — un turno
+// cargado con menos anticipación que el offset elegido no dispara igual
+// (se pierde esa ventana en silencio, no se manda tarde con la etiqueta
+// equivocada).
+const DUE_WINDOW_MS = 30 * 60_000;
 
 // Señal interna: se agotó el cupo diario del tier de Meta. Corta la corrida
 // completa (no solo el tenant): lo pendiente queda sin claim y lo retoman las
@@ -163,9 +170,11 @@ async function processTenant(schemaName: string): Promise<number> {
 }
 
 // Decide qué mensaje corresponde a cada turno: el offset MÁS CHICO ya vencido
-// sin fila previa (el más cercano al turno = el más relevante). Los offsets
-// mayores también vencidos y sin fila se marcan como skipped para que nunca
-// disparen — cubre reservas de último momento sin mandar mensajes duplicados.
+// (dentro de DUE_WINDOW_MS desde su punto de disparo) y sin fila previa. Los
+// offsets mayores también vencidos y sin fila se marcan como skipped para que
+// nunca disparen — cubre reservas de último momento sin mandar duplicados.
+// Un offset cuya ventana ya pasó (turno cargado tarde) no vuelve a estar due
+// más adelante: `target` es fijo respecto al turno y `now` solo avanza.
 function planWork(
   candidates: CandidateAppointment[],
   offsets: number[],
@@ -177,7 +186,10 @@ function planWork(
     const apptTime = new Date(appt.datetime).getTime();
     const claimed = existing.get(appt.id) ?? new Set<number>();
     const duePending = offsets
-      .filter((o) => now >= apptTime - o * 3_600_000 && !claimed.has(o))
+      .filter((o) => {
+        const target = apptTime - o * 3_600_000;
+        return now >= target && now < target + DUE_WINDOW_MS && !claimed.has(o);
+      })
       .sort((a, b) => a - b);
     if (duePending.length === 0) continue;
     work.push({ appt, targetOffset: duePending[0]!, skipOffsets: duePending.slice(1) });
@@ -194,6 +206,18 @@ async function sendOne(
   settings: WhatsappReminderSettings,
   { appt, targetOffset, skipOffsets }: ReminderWork,
 ): Promise<boolean> {
+  // Guarda: si la plantilla elegida requiere teléfono de contacto y el tenant no
+  // lo cargó (ej. lo tenía seleccionado desde antes de esta feature), no se envía
+  // ni se reclama nada: se retoma solo apenas configuren el número. Evita el error
+  // permanente 132000 de Meta por parámetro faltante.
+  if (resolveTemplate(settings.templateKey).requiresContactPhone && !settings.contactPhone) {
+    log.warn(
+      { schema: schemaName, appointment: appt.id, template: settings.templateKey },
+      'Plantilla requiere teléfono de contacto pero no está configurado: se omite el envío',
+    );
+    return false;
+  }
+
   if (skipOffsets.length > 0) {
     await insertSkippedMarkers(client, appt.id, skipOffsets, settings.templateKey, appt.phone);
   }
@@ -236,6 +260,7 @@ async function sendOne(
         when: new Date(appt.datetime),
         treatmentName: appt.treatmentName,
         cancellationCutoff: settings.cancellationCutoff,
+        contactPhone: settings.contactPhone,
       },
       { tenantSchema: schemaName, appointmentId: appt.id },
     );

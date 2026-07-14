@@ -26,15 +26,21 @@ const REMINDER_TZ = 'America/Argentina/Buenos_Aires';
 
 const TEMPLATES: Record<
   string,
-  { metaName: string; language: string; requiresCancellationCutoff?: boolean }
+  {
+    metaName: string;
+    language: string;
+    requiresCancellationCutoff?: boolean;
+    requiresContactPhone?: boolean;
+  }
 > = {
   casual: { metaName: 'reminder_casual', language: 'es_AR' },
-  formal: { metaName: 'reminder_formal', language: 'es_AR' },
+  formal: { metaName: 'reminder_formal', language: 'es_AR', requiresContactPhone: true },
   short: { metaName: 'reminder_short', language: 'es_AR' },
   formal_cancellation: {
-    metaName: 'reminder_cancelacion',
+    metaName: 'reminder_cancelacion_v2',
     language: 'es_AR',
     requiresCancellationCutoff: true,
+    requiresContactPhone: true,
   },
 };
 
@@ -81,6 +87,9 @@ const bodyParameters: { type: 'text'; text: string }[] = [
 ];
 if (template.requiresCancellationCutoff) {
   bodyParameters.push({ type: 'text', text: '20' });
+}
+if (template.requiresContactPhone) {
+  bodyParameters.push({ type: 'text', text: '+54 351 123-4567' });
 }
 
 const body = {

@@ -108,33 +108,51 @@ describe('buildReminderRequestBody', () => {
     expect(params[4]!.text).toBe('nuestro consultorio');
   });
 
-  it('agrega la 6ª variable (hora límite) en la plantilla con política de cancelación', () => {
+  it('agrega el teléfono de contacto como 6ª variable en la plantilla formal', () => {
     const body = buildReminderRequestBody(
       '5491123456789',
-      REMINDER_TEMPLATES.formal_cancellation!,
-      { ...data, cancellationCutoff: '18' },
+      REMINDER_TEMPLATES.formal!,
+      { ...data, contactPhone: '+54 351 123-4567' },
       { yes: 'y', no: 'n' },
     );
     const template = body.template as {
       name: string;
       components: { parameters: { text?: string }[] }[];
     };
-    expect(template.name).toBe('reminder_cancelacion');
+    expect(template.name).toBe('reminder_formal');
     const bodyParams = template.components[0]!.parameters.map((p) => p.text);
     expect(bodyParams).toHaveLength(6);
+    expect(bodyParams[5]).toBe('+54 351 123-4567');
+  });
+
+  it('agrega hora límite (6ª) y teléfono (7ª) en la plantilla con política de cancelación', () => {
+    const body = buildReminderRequestBody(
+      '5491123456789',
+      REMINDER_TEMPLATES.formal_cancellation!,
+      { ...data, cancellationCutoff: '18', contactPhone: '+54 351 123-4567' },
+      { yes: 'y', no: 'n' },
+    );
+    const template = body.template as {
+      name: string;
+      components: { parameters: { text?: string }[] }[];
+    };
+    expect(template.name).toBe('reminder_cancelacion_v2');
+    const bodyParams = template.components[0]!.parameters.map((p) => p.text);
+    expect(bodyParams).toHaveLength(7);
     expect(bodyParams[5]).toBe('18');
+    expect(bodyParams[6]).toBe('+54 351 123-4567');
   });
 
   it('usa la hora límite por defecto (20) si la plantilla la requiere y no se pasó', () => {
     const body = buildReminderRequestBody(
       '5491123456789',
       REMINDER_TEMPLATES.formal_cancellation!,
-      { ...data, cancellationCutoff: null },
+      { ...data, cancellationCutoff: null, contactPhone: '+54 351 123-4567' },
       { yes: 'y', no: 'n' },
     );
     const params = (body.template as { components: { parameters: { text?: string }[] }[] })
       .components[0]!.parameters;
-    expect(params).toHaveLength(6);
+    expect(params).toHaveLength(7);
     expect(params[5]!.text).toBe('20');
   });
 });

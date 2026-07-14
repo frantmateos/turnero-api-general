@@ -78,11 +78,12 @@ export async function listMessages(
 // elige cuál usar; el preview y los botones se muestran en la configuración.
 export function listTemplates() {
   return Object.values(REMINDER_TEMPLATES).map(
-    ({ key, preview, buttons, requiresCancellationCutoff }) => ({
+    ({ key, preview, buttons, requiresCancellationCutoff, requiresContactPhone }) => ({
       key,
       preview,
       buttons,
       requiresCancellationCutoff: requiresCancellationCutoff ?? false,
+      requiresContactPhone: requiresContactPhone ?? false,
     }),
   );
 }
