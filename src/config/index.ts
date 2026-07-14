@@ -113,6 +113,10 @@ export const config = {
   // sería inseguro. Configurable por TRUSTED_PROXY_HOPS.
   trustedProxyHops: Number(process.env.TRUSTED_PROXY_HOPS ?? 1),
   appUrl: validatedAppUrl(),
+  // URL pública de la API misma (distinta de `appUrl`, que es el frontend).
+  // Google OAuth debe redirigir el callback acá, no al frontend. En dev cae al
+  // puerto local de la API; en prod, si se usa Google OAuth, debe setearse.
+  apiUrl: optional('API_PUBLIC_URL') ?? `http://localhost:${Number(process.env.PORT ?? 3001)}`,
   // Email (Resend) — opcional en dev, requerido en prod
   resendApiKey: optional('RESEND_API_KEY'),
   emailFrom: process.env.EMAIL_FROM ?? 'noreply@kangu.com',
@@ -132,6 +136,20 @@ export const config = {
   whatsappDailyLimit: validatedWhatsappDailyLimit(),
   whatsappMonthlyLimit: validatedWhatsappMonthlyLimit(),
 } as const;
+
+// Google OAuth activo en prod pero el callback apunta a localhost: el flujo
+// terminaría en un host inalcanzable. Warn (no fatal) para no romper el arranque
+// de despliegues que aún no configuraron OAuth del todo.
+if (
+  config.nodeEnv === 'production' &&
+  config.googleClientId &&
+  /localhost|127\.0\.0\.1/.test(config.apiUrl)
+) {
+  console.warn(
+    `[config] Google OAuth está activo pero API_PUBLIC_URL apunta a localhost: ${config.apiUrl}. ` +
+      'Seteá API_PUBLIC_URL a la URL pública de la API o el callback fallará.',
+  );
+}
 
 export const isDev = config.nodeEnv === 'development';
 export const isProd = config.nodeEnv === 'production';

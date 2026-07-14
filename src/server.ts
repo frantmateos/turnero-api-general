@@ -194,14 +194,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
   const { default: oauth2 } = await import('@fastify/oauth2');
   const GOOGLE_CONFIGURATION = oauth2.GOOGLE_CONFIGURATION;
-  const { findUserByEmail, findUserByGoogleId, insertOwner } = await import(
-    './modules/auth/repository.js'
-  );
-  const { generateUniqueSlug, schemaNameFor, applyTenantSchemaDdl } = await import(
-    './lib/tenant-provisioning.js'
-  );
-  const { db, sql } = await import('./db/index.js');
-  const { tenants, users } = await import('./db/global/schema.js');
+  const { resolveGoogleUser } = await import('./modules/auth/service.js');
   const { issueRefresh } = await import('./lib/token-store.js');
   const { setRefreshCookie } = await import('./lib/auth.js');
 
@@ -216,7 +209,8 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
       auth: GOOGLE_CONFIGURATION,
     },
     startRedirectPath: '/api/v1/auth/google',
-    callbackUri: `${config.appUrl}/api/v1/auth/google/callback`,
+    // El callback lo sirve la API, no el frontend: usamos su URL pública propia.
+    callbackUri: `${config.apiUrl}/api/v1/auth/google/callback`,
   });
 
   app.get('/api/v1/auth/google/callback', async (req, reply) => {
@@ -231,61 +225,23 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
       const profile = (await profileRes.json()) as {
         sub: string;
         email: string;
+        email_verified?: boolean;
         given_name?: string;
         family_name?: string;
       };
 
-      let user = await findUserByGoogleId(profile.sub);
-      if (!user) user = await findUserByEmail(profile.email);
+      const user = await resolveGoogleUser(
+        {
+          sub: profile.sub,
+          email: profile.email,
+          emailVerified: profile.email_verified === true,
+          firstName: profile.given_name ?? '',
+          lastName: profile.family_name ?? '',
+        },
+        req.log,
+      );
 
-      if (user) {
-        if (!user.googleId) {
-          const { updateUser } = await import('./modules/auth/repository.js');
-          await updateUser(user.id, { googleId: profile.sub });
-        }
-      } else {
-        const slug = await generateUniqueSlug(profile.email.split('@')[0] ?? 'consultorio');
-        const schemaName = schemaNameFor(slug);
-
-        await sql.unsafe(`CREATE SCHEMA "${schemaName}"`);
-        try {
-          await db.transaction(async (tx) => {
-            const [tenant] = await tx
-              .insert(tenants)
-              .values({
-                name: profile.given_name ?? profile.email,
-                schemaName,
-                slug,
-                plan: 'trial',
-                trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-                active: true,
-              })
-              .returning();
-
-            const [newUser] = await tx
-              .insert(users)
-              .values({
-                tenantId: tenant!.id,
-                email: profile.email,
-                googleId: profile.sub,
-                role: 'owner',
-                firstName: profile.given_name ?? '',
-                lastName: profile.family_name ?? '',
-                active: true,
-                emailVerified: true,
-              })
-              .returning();
-
-            user = newUser!;
-          });
-          await applyTenantSchemaDdl(schemaName);
-        } catch (err) {
-          await sql.unsafe(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => undefined);
-          throw err;
-        }
-      }
-
-      if (!user || !user.tenantId) {
+      if (!user.tenantId) {
         return reply.redirect(`${config.appUrl}/login?error=oauth_failed`);
       }
 
@@ -296,7 +252,11 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
       return reply.redirect(`${config.appUrl}/${user.tenantId}/agenda`);
     } catch (err) {
       req.log.error({ err, module: 'google-oauth' }, 'Error en callback de Google OAuth');
-      return reply.redirect(`${config.appUrl}/login?error=oauth_failed`);
+      const reason =
+        err instanceof AppError && err.code === 'GOOGLE_EMAIL_NOT_VERIFIED'
+          ? 'email_not_verified'
+          : 'oauth_failed';
+      return reply.redirect(`${config.appUrl}/login?error=${reason}`);
     }
   });
 }

@@ -14,6 +14,7 @@ import { db, sql } from '../../db/index.js';
 import { tenants, users, type User } from '../../db/global/schema.js';
 import {
   findUserByEmail,
+  findUserByGoogleId,
   findUserById,
   findUserByPasswordResetToken,
   updateUser,
@@ -113,6 +114,114 @@ export async function registerTenant(
 
   log.info({ tenantId: tenantId!, userId: createdUser!.id }, 'Tenant provisionado (registro)');
   return { user: createdUser!, tenantId: tenantId! };
+}
+
+// Perfil normalizado que devuelve Google en el userinfo tras el OAuth flow.
+// `emailVerified` es la claim `email_verified` de Google: es la única prueba de
+// que Google confirmó ese email, y de ella depende poder vincular por email sin
+// riesgo de secuestro de cuenta.
+export interface GoogleProfile {
+  sub: string;
+  email: string;
+  emailVerified: boolean;
+  firstName: string;
+  lastName: string;
+}
+
+// Provisiona un tenant nuevo para un usuario que entra por Google y no tenía
+// cuenta. Réplica de `registerTenant` pero sin contraseña (la cuenta es
+// solo-Google) y con `googleId` seteado. El email ya viene verificado por Google.
+async function provisionGoogleTenant(
+  profile: GoogleProfile,
+  log: FastifyBaseLogger,
+): Promise<User> {
+  const slug = await generateUniqueSlug(profile.email.split('@')[0] ?? 'consultorio');
+  const schemaName = schemaNameFor(slug);
+
+  const schemaExists = await sql`
+    SELECT schema_name FROM information_schema.schemata WHERE schema_name = ${schemaName}
+  `;
+  if (schemaExists.length > 0) {
+    throw new AppError(409, 'SCHEMA_EXISTS', 'Error de provisión interno. Contactá soporte.');
+  }
+  await sql.unsafe(`CREATE SCHEMA "${schemaName}"`);
+
+  let createdUser: User;
+  try {
+    await db.transaction(async (tx) => {
+      const [tenant] = await tx
+        .insert(tenants)
+        .values({
+          name: profile.firstName || profile.email,
+          schemaName,
+          slug,
+          plan: 'trial',
+          trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+          active: true,
+        })
+        .returning();
+
+      const [user] = await tx
+        .insert(users)
+        .values({
+          tenantId: tenant!.id,
+          email: profile.email,
+          googleId: profile.sub,
+          role: 'owner',
+          firstName: profile.firstName,
+          lastName: profile.lastName,
+          active: true,
+          emailVerified: true,
+        })
+        .returning();
+
+      createdUser = user!;
+    });
+
+    await applyTenantSchemaDdl(schemaName);
+  } catch (err) {
+    log.error({ err, schemaName }, 'Fallo provisionando tenant por Google: revirtiendo schema');
+    await sql.unsafe(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => undefined);
+    throw err;
+  }
+
+  log.info({ tenantId: createdUser!.tenantId, userId: createdUser!.id }, 'Tenant provisionado (Google)');
+  return createdUser!;
+}
+
+// Resuelve (o crea) el usuario detrás de un login con Google.
+// 1) Match por `google_id`: el OAuth flow ya probó la titularidad de esa cuenta
+//    Google, así que es el camino más seguro y no depende del email.
+// 2) Fallback por email: SOLO si Google marcó el email como verificado. Sin ese
+//    chequeo, alguien con un email Google no verificado podría vincularse a una
+//    cuenta local existente (secuestro de cuenta) — el hueco que marcó la
+//    auditoría de seguridad.
+// 3) Sin match: se provisiona un tenant nuevo (el email ya está verificado).
+export async function resolveGoogleUser(
+  profile: GoogleProfile,
+  log: FastifyBaseLogger,
+): Promise<User> {
+  const byGoogleId = await findUserByGoogleId(profile.sub);
+  if (byGoogleId) return byGoogleId;
+
+  if (!profile.emailVerified) {
+    throw new AppError(
+      401,
+      'GOOGLE_EMAIL_NOT_VERIFIED',
+      'Tu cuenta de Google no tiene el email verificado',
+    );
+  }
+
+  const byEmail = await findUserByEmail(profile.email);
+  if (byEmail) {
+    if (!byEmail.googleId) {
+      log.info({ userId: byEmail.id }, 'Vinculando google_id a cuenta existente');
+      return updateUser(byEmail.id, { googleId: profile.sub });
+    }
+    return byEmail;
+  }
+
+  return provisionGoogleTenant(profile, log);
 }
 
 export async function forgotPassword(email: string, log: FastifyBaseLogger): Promise<void> {
