@@ -2,12 +2,14 @@ import { sql } from 'drizzle-orm';
 import {
   boolean,
   date,
+  index,
   integer,
   numeric,
   pgTable,
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -146,8 +148,45 @@ export const appointments = pgTable('appointments', {
   notes: text('notes'),
   // Cuándo se envió el recordatorio por email (NULL = no enviado). Idempotencia.
   reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true }),
+  // Respuesta del paciente al recordatorio de WhatsApp, denormalizada acá para
+  // que la agenda la muestre sin JOIN. none | confirmed | declined.
+  confirmationStatus: text('confirmation_status').default('none').notNull(),
+  confirmationAt: timestamp('confirmation_at', { withTimezone: true }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+// Recordatorios por WhatsApp: una fila por mensaje enviado u omitido. Es a la
+// vez el claim de idempotencia del motor de envío (índice único parcial por
+// turno+offset) y la fuente de las estadísticas. `superseded` invalida filas
+// al reprogramar el turno, habilitando el re-envío para la fecha nueva.
+export const reminderMessages = pgTable(
+  'reminder_messages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appointmentId: uuid('appointment_id')
+      .references(() => appointments.id, { onDelete: 'cascade' })
+      .notNull(),
+    offsetHours: integer('offset_hours').notNull(),
+    templateKey: text('template_key').notNull(),
+    phone: text('phone').notNull(),
+    waMessageId: text('wa_message_id'),
+    // sent | delivered | read | failed | skipped
+    status: text('status').default('sent').notNull(),
+    errorCode: integer('error_code'),
+    // none | confirmed | declined
+    response: text('response').default('none').notNull(),
+    respondedAt: timestamptz('responded_at'),
+    superseded: boolean('superseded').default(false).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('uniq_reminder_messages_appt_offset')
+      .on(t.appointmentId, t.offsetHours)
+      .where(sql`NOT superseded`),
+    index('idx_reminder_messages_wa_message_id').on(t.waMessageId),
+    index('idx_reminder_messages_created_at').on(t.createdAt),
+  ],
+);
 
 export const appointmentPayments = pgTable('appointment_payments', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -259,3 +298,4 @@ export type SalePayment = typeof salePayments.$inferSelect;
 export type CashRegister = typeof cashRegisters.$inferSelect;
 export type CashExpense = typeof cashExpenses.$inferSelect;
 export type Setting = typeof settings.$inferSelect;
+export type ReminderMessage = typeof reminderMessages.$inferSelect;

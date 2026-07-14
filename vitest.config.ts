@@ -11,6 +11,13 @@ export default defineConfig({
     env: {
       MP_WEBHOOK_SECRET: '',
       MP_ACCESS_TOKEN: '',
+      // WhatsApp: sin app secret la firma se omite (modo dev) y sin access
+      // token el cliente no llama a Meta (las auto-respuestas son no-op).
+      // El verify token sí se fija para poder testear el GET de verificación.
+      WHATSAPP_ACCESS_TOKEN: '',
+      WHATSAPP_PHONE_NUMBER_ID: '',
+      WHATSAPP_APP_SECRET: '',
+      WHATSAPP_WEBHOOK_VERIFY_TOKEN: 'test-verify-token',
     },
   },
 });

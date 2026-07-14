@@ -9,6 +9,7 @@ import {
   employees,
   packageTreatments,
   packages,
+  reminderMessages,
   treatments,
   type Appointment,
   type AppointmentPayment,
@@ -24,6 +25,29 @@ const appointmentSelection = {
   room: appointments.room,
   attendance: sql<'expected' | 'present' | 'absent'>`${appointments.attendance}`,
   paymentStatus: sql<'unpaid' | 'partial' | 'paid' | 'covered_by_package'>`${appointments.paymentStatus}`,
+  confirmationStatus: sql<'none' | 'confirmed' | 'declined'>`${appointments.confirmationStatus}`,
+  confirmationAt: appointments.confirmationAt,
+  // Último recordatorio de WhatsApp vigente del turno. NULL = todavía no se
+  // envió; con esto la agenda distingue "enviado sin respuesta" y "falló" sin
+  // esperar la respuesta del paciente. Mismo criterio que las estadísticas:
+  // las filas superseded y skipped no cuentan como mensajes reales.
+  reminderStatus: sql<'sent' | 'delivered' | 'read' | 'failed' | null>`(
+    SELECT rm.status FROM reminder_messages rm
+    WHERE rm.appointment_id = ${appointments.id}
+      AND NOT rm.superseded
+      AND rm.status <> 'skipped'
+    ORDER BY rm.created_at DESC
+    LIMIT 1
+  )`,
+  reminderLastSentAt: sql<string | null>`(
+    SELECT to_char(rm.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+    FROM reminder_messages rm
+    WHERE rm.appointment_id = ${appointments.id}
+      AND NOT rm.superseded
+      AND rm.status <> 'skipped'
+    ORDER BY rm.created_at DESC
+    LIMIT 1
+  )`,
   amountPaid: appointments.amountPaid,
   pendingBalance: sql<string>`CASE
     WHEN ${appointments.paymentStatus} = 'covered_by_package' THEN '0'
@@ -105,6 +129,18 @@ export async function update(
     .where(eq(appointments.id, id))
     .returning();
   return row;
+}
+
+// Invalida los recordatorios de WhatsApp del turno (al reprogramarlo): las
+// filas superseded dejan de contar como claim y el motor re-envía contra la
+// fecha nueva en su próxima corrida.
+export async function supersedeReminders(db: TenantDb, appointmentId: string): Promise<void> {
+  await db
+    .update(reminderMessages)
+    .set({ superseded: true })
+    .where(
+      and(eq(reminderMessages.appointmentId, appointmentId), eq(reminderMessages.superseded, false)),
+    );
 }
 
 export async function setAttendance(

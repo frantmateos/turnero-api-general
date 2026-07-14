@@ -109,6 +109,16 @@ export async function createTenantSchema(input: CreateTenantSchemaInput): Promis
   await sql.unsafe(`CREATE SCHEMA IF NOT EXISTS "${schemaName}"`);
   await applyTenantSchemaDdl(schemaName);
 
+  // Sembramos clinic_name con el nombre del negocio para que venga pre-cargado
+  // (editable en Configuración). ON CONFLICT DO NOTHING: no pisa un valor ya
+  // cargado si el tenant se re-provisiona. schemaName ya fue validado arriba.
+  await sql.unsafe(
+    `INSERT INTO "${schemaName}".settings (key, value)
+     VALUES ('clinic_name', $1)
+     ON CONFLICT (key) DO NOTHING`,
+    [input.name],
+  );
+
   const existing = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1);
   if (existing[0]) {
     const [updated] = await db

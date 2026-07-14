@@ -73,6 +73,30 @@ function validatedPlanAmount(): number {
   return amount;
 }
 
+// Límite diario de envíos de WhatsApp. Refleja el tier de destinatarios únicos
+// por día del número de Meta (arranca en 250 y Meta lo sube solo con buen
+// rating); se ajusta por env a medida que el tier escala.
+function validatedWhatsappDailyLimit(): number {
+  const raw = process.env.WHATSAPP_DAILY_LIMIT ?? '250';
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new Error('WHATSAPP_DAILY_LIMIT debe ser un entero positivo');
+  }
+  return limit;
+}
+
+// Cupo mensual de recordatorios por WhatsApp por tenant (lo que incluye el plan
+// que paga). Default global 200; cada consultorio puede tener un override en su
+// setting `whatsapp_monthly_limit`. Se cuenta por mes calendario (hora ARG).
+function validatedWhatsappMonthlyLimit(): number {
+  const raw = process.env.WHATSAPP_MONTHLY_LIMIT ?? '200';
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new Error('WHATSAPP_MONTHLY_LIMIT debe ser un entero positivo');
+  }
+  return limit;
+}
+
 export const config = {
   databaseUrl: required('DATABASE_URL'),
   jwtSecret: validatedJwtSecret(),
@@ -99,6 +123,14 @@ export const config = {
   mpAccessToken: mpVar('MP_ACCESS_TOKEN'),
   mpWebhookSecret: mpVar('MP_WEBHOOK_SECRET'),
   mpPlanAmountArs: validatedPlanAmount(),
+  // WhatsApp Cloud API (Meta) — todas opcionales: sin ellas los recordatorios
+  // por WhatsApp quedan deshabilitados a nivel plataforma (patrón Resend).
+  whatsappAccessToken: optional('WHATSAPP_ACCESS_TOKEN'),
+  whatsappPhoneNumberId: optional('WHATSAPP_PHONE_NUMBER_ID'),
+  whatsappWebhookVerifyToken: optional('WHATSAPP_WEBHOOK_VERIFY_TOKEN'),
+  whatsappAppSecret: optional('WHATSAPP_APP_SECRET'),
+  whatsappDailyLimit: validatedWhatsappDailyLimit(),
+  whatsappMonthlyLimit: validatedWhatsappMonthlyLimit(),
 } as const;
 
 export const isDev = config.nodeEnv === 'development';

@@ -10,11 +10,15 @@ import { runSubscriptionExpiry } from './subscription-expiry.job.js';
 import { runBillingReconciliation } from './billing-reconciliation.job.js';
 import { runRefreshTokenPurge } from './refresh-token-purge.job.js';
 import { runAppointmentReminder } from './appointment-reminder.job.js';
+import { runWhatsappReminder } from './whatsapp-reminder.job.js';
 
 const log = moduleLogger('scheduler');
 const TIMEZONE = 'America/Argentina/Buenos_Aires';
 const DAILY_AT_MIDNIGHT = '0 0 * * *'; // 00:00 hora Argentina (inicio del día)
 const DAILY_AT_10 = '0 10 * * *'; // 10:00 ART — recordatorios de turnos de mañana
+// Cada 10 min: los recordatorios por WhatsApp tienen offsets configurables
+// (48/24/4 hs antes del turno), no una hora fija de envío.
+const EVERY_10_MIN = '*/10 * * * *';
 
 // Corre el job bajo un advisory lock de Postgres para que, con 2+ instancias
 // del API (o deploys solapados), cada job corra una sola vez. Se usa el lock
@@ -60,7 +64,10 @@ export function registerJobs(): ScheduledTask[] {
     scheduleDaily('billing-reconciliation', runBillingReconciliation),
     scheduleDaily('refresh-token-purge', runRefreshTokenPurge),
     scheduleCron('appointment-reminder', DAILY_AT_10, runAppointmentReminder),
+    scheduleCron('whatsapp-reminder', EVERY_10_MIN, runWhatsappReminder),
   ];
-  log.info('Jobs programados (diarios: billing 00:00 ART, recordatorios 10:00 ART)');
+  log.info(
+    'Jobs programados (diarios: billing 00:00 ART, email 10:00 ART; WhatsApp cada 10 min)',
+  );
   return tasks;
 }

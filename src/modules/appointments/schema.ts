@@ -14,6 +14,21 @@ export const PaymentStatus = Type.Union([
   Type.Literal('covered_by_package'),
 ]);
 
+// Respuesta del paciente al recordatorio de WhatsApp.
+export const ConfirmationStatus = Type.Union([
+  Type.Literal('none'),
+  Type.Literal('confirmed'),
+  Type.Literal('declined'),
+]);
+
+// Estado de envío del último recordatorio de WhatsApp vigente (null = aún no enviado).
+export const ReminderStatus = Type.Union([
+  Type.Literal('sent'),
+  Type.Literal('delivered'),
+  Type.Literal('read'),
+  Type.Literal('failed'),
+]);
+
 const PaymentMethod = Type.Union([
   Type.Literal('cash'),
   Type.Literal('transfer'),
@@ -38,6 +53,10 @@ const appointmentBaseProps = {
   room: Type.Integer(),
   attendance: AttendanceStatus,
   paymentStatus: PaymentStatus,
+  confirmationStatus: ConfirmationStatus,
+  confirmationAt: Nullable(IsoDateTime),
+  reminderStatus: Nullable(ReminderStatus),
+  reminderLastSentAt: Nullable(IsoDateTime),
   price: Nullable(Money),
   amountPaid: Money,
   pendingBalance: Money,
