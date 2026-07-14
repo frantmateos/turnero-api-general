@@ -7,6 +7,7 @@ import {
   ReminderMessagesResponse,
   ReminderStatsResponse,
   ReminderTemplatesResponse,
+  ReminderUsageResponse,
   StatsQuery,
 } from './schema.js';
 import * as service from './service.js';
@@ -35,6 +36,12 @@ export async function remindersRoutes(app: FastifyInstance): Promise<void> {
     '/reminders/messages',
     { preHandler: tenantGuard, schema: { querystring: MessagesQuery, response: { 200: ReminderMessagesResponse } } },
     async (req) => ({ data: await service.listMessages(requireTenantSchema(req), req.query) }),
+  );
+
+  r.get(
+    '/reminders/usage',
+    { preHandler: tenantGuard, schema: { response: { 200: ReminderUsageResponse } } },
+    async (req) => ({ data: await service.getUsage(requireTenantSchema(req)) }),
   );
 
   r.get(

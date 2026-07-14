@@ -15,6 +15,10 @@ export interface WhatsappReminderSettings {
   offsets: number[];
   countryCode: string;
   clinicName: string;
+  /** Hora límite de cancelación (variable {cancelacion} de la plantilla con política). */
+  cancellationCutoff: string;
+  /** Cupo mensual propio del tenant; null = usa el default de plataforma. */
+  monthlyLimitOverride: number | null;
 }
 
 export async function getWhatsappReminderSettings(client: Sql): Promise<WhatsappReminderSettings> {
@@ -25,6 +29,8 @@ export async function getWhatsappReminderSettings(client: Sql): Promise<Whatsapp
       'whatsapp_reminder_template',
       'whatsapp_reminder_offsets',
       'whatsapp_country_code',
+      'whatsapp_cancellation_cutoff',
+      'whatsapp_monthly_limit',
       'clinic_name'
     )
   `;
@@ -33,12 +39,17 @@ export async function getWhatsappReminderSettings(client: Sql): Promise<Whatsapp
     .split(',')
     .map((s) => Number(s.trim()))
     .filter((n) => Number.isInteger(n) && n > 0);
+  const overrideRaw = Number(map['whatsapp_monthly_limit']);
+  const monthlyLimitOverride =
+    Number.isInteger(overrideRaw) && overrideRaw > 0 ? overrideRaw : null;
   return {
     enabled: map['whatsapp_reminders_enabled'] === 'true',
     templateKey: map['whatsapp_reminder_template'] ?? '',
     offsets,
     countryCode: map['whatsapp_country_code'] || '54',
     clinicName: map['clinic_name'] ?? '',
+    cancellationCutoff: map['whatsapp_cancellation_cutoff'] || '20',
+    monthlyLimitOverride,
   };
 }
 
@@ -178,6 +189,21 @@ export async function countSentToday(globalSql: Sql): Promise<number> {
     SELECT count(*)::int AS n
     FROM whatsapp_message_index
     WHERE created_at >= date_trunc('day', now() AT TIME ZONE ${TZ}) AT TIME ZONE ${TZ}
+  `;
+  return rows[0]?.n ?? 0;
+}
+
+// ─── Cupo mensual por tenant (lo que incluye el plan) ─────────────────────────
+
+// Envíos exitosos del tenant en el mes calendario en curso (hora Argentina).
+// Fuente: whatsapp_message_index, que solo tiene una fila por mensaje realmente
+// enviado y nunca se marca superseded → cuenta fiel para facturar el cupo.
+export async function countSentThisMonth(globalSql: Sql, tenantSchema: string): Promise<number> {
+  const rows = await globalSql<[{ n: number }]>`
+    SELECT count(*)::int AS n
+    FROM whatsapp_message_index
+    WHERE tenant_schema = ${tenantSchema}
+      AND created_at >= date_trunc('month', now() AT TIME ZONE ${TZ}) AT TIME ZONE ${TZ}
   `;
   return rows[0]?.n ?? 0;
 }

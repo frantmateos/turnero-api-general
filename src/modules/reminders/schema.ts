@@ -23,6 +23,19 @@ export const ReminderStats = Type.Object({
 
 export const ReminderStatsResponse = DataResponse(ReminderStats);
 
+export const ReminderUsage = Type.Object({
+  /** Mensajes enviados en el mes calendario en curso (hora ARG). */
+  monthlySent: Type.Integer(),
+  /** Cupo mensual del tenant (override propio o default de plataforma). */
+  monthlyLimit: Type.Integer(),
+  /** Restantes = max(0, limit - sent). */
+  remaining: Type.Integer(),
+  /** Primer día del mes siguiente (YYYY-MM-01), cuándo se renueva el cupo. */
+  resetsAt: Type.String(),
+});
+
+export const ReminderUsageResponse = DataResponse(ReminderUsage);
+
 export const MessagesQuery = Type.Object({
   from: Type.Optional(DateOnly),
   to: Type.Optional(DateOnly),
@@ -60,6 +73,7 @@ export const ReminderTemplateItem = Type.Object({
   key: Type.String(),
   preview: Type.String(),
   buttons: Type.Object({ yes: Type.String(), no: Type.String() }),
+  requiresCancellationCutoff: Type.Boolean(),
 });
 
 export const ReminderTemplatesResponse = DataResponse(Type.Array(ReminderTemplateItem));

@@ -1,5 +1,10 @@
-import { getTenantPool } from '../../db/index.js';
+import { getTenantPool, sql } from '../../db/index.js';
+import { config } from '../../config/index.js';
 import { REMINDER_TEMPLATES } from '../../lib/whatsapp.js';
+import {
+  countSentThisMonth,
+  getWhatsappReminderSettings,
+} from '../../jobs/whatsapp-reminder.repository.js';
 import * as repo from './repository.js';
 
 const TZ = 'America/Argentina/Buenos_Aires';
@@ -31,6 +36,32 @@ export async function getStats(schemaName: string, from?: string, to?: string) {
   };
 }
 
+// Primer día del mes SIGUIENTE en hora Argentina (YYYY-MM-01): cuándo se
+// renueva el cupo mensual. Se muestra en el contador de la página Recordatorios.
+function firstOfNextMonthArt(): string {
+  const [y, m] = localDate(new Date()).split('-').map(Number);
+  const nextMonth = m === 12 ? 1 : (m ?? 1) + 1;
+  const nextYear = m === 12 ? (y ?? 0) + 1 : y ?? 0;
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`;
+}
+
+// Uso del cupo mensual del tenant: enviados en el mes calendario en curso vs.
+// el límite (override propio o el default de plataforma).
+export async function getUsage(schemaName: string) {
+  const { client } = getTenantPool(schemaName);
+  const [monthlySent, settings] = await Promise.all([
+    countSentThisMonth(sql, schemaName),
+    getWhatsappReminderSettings(client),
+  ]);
+  const monthlyLimit = settings.monthlyLimitOverride ?? config.whatsappMonthlyLimit;
+  return {
+    monthlySent,
+    monthlyLimit,
+    remaining: Math.max(0, monthlyLimit - monthlySent),
+    resetsAt: firstOfNextMonthArt(),
+  };
+}
+
 export async function listMessages(
   schemaName: string,
   query: { from?: string; to?: string; page?: number; pageSize?: number },
@@ -46,9 +77,12 @@ export async function listMessages(
 // Las plantillas son de la plataforma (aprobadas en Meta): la clínica solo
 // elige cuál usar; el preview y los botones se muestran en la configuración.
 export function listTemplates() {
-  return Object.values(REMINDER_TEMPLATES).map(({ key, preview, buttons }) => ({
-    key,
-    preview,
-    buttons,
-  }));
+  return Object.values(REMINDER_TEMPLATES).map(
+    ({ key, preview, buttons, requiresCancellationCutoff }) => ({
+      key,
+      preview,
+      buttons,
+      requiresCancellationCutoff: requiresCancellationCutoff ?? false,
+    }),
+  );
 }

@@ -19,6 +19,9 @@ export interface ReminderTemplate {
   language: string;
   preview: string;
   buttons: { yes: string; no: string };
+  // Cuando es true la plantilla lleva una 6ª variable extra ({cancelacion}):
+  // la hora límite de cancelación que cada consultorio configura en settings.
+  requiresCancellationCutoff?: boolean;
 }
 
 export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
@@ -45,6 +48,15 @@ export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
     preview:
       'Recordatorio: {cliente}, tenés tu turno de {servicio} el {fecha} a las {hora} hs en {clinica}. ¡Te esperamos!',
     buttons: { yes: 'Confirmo', no: 'No puedo' },
+  },
+  formal_cancellation: {
+    key: 'formal_cancellation',
+    metaName: 'reminder_cancelacion',
+    language: 'es_AR',
+    preview:
+      'Hola {cliente},\n\nLe recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}.\n\nLe informamos que las cancelaciones solo se aceptan hasta las {cancelacion} hs del día anterior al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.',
+    buttons: { yes: 'Sí, asistiré', no: 'No podré asistir' },
+    requiresCancellationCutoff: true,
   },
 };
 
@@ -124,7 +136,14 @@ export interface ReminderMessageData {
   clinicName: string; // vacío si el consultorio no lo configuró
   when: Date;
   treatmentName: string | null;
+  // Hora límite de cancelación (solo para plantillas con requiresCancellationCutoff).
+  cancellationCutoff?: string | null;
 }
+
+// Valor por defecto de la hora límite de cancelación si el consultorio eligió
+// la plantilla con política pero no cargó la hora: evita mandar 5 params a una
+// plantilla que Meta espera con 6 (fallaría el envío).
+const DEFAULT_CANCELLATION_CUTOFF = '20';
 
 // Exportado para tests: arma el body del POST /messages sin efectos.
 export function buildReminderRequestBody(
@@ -146,6 +165,22 @@ export function buildReminderRequestBody(
     timeZone: REMINDER_TZ,
   }).format(data.when);
 
+  const bodyParameters: { type: 'text'; text: string }[] = [
+    { type: 'text', text: data.patientName },
+    { type: 'text', text: data.treatmentName ?? 'tu sesión' },
+    { type: 'text', text: fecha },
+    { type: 'text', text: hora },
+    { type: 'text', text: data.clinicName || 'nuestro consultorio' },
+  ];
+  // 6ª variable: la hora límite de cancelación. Solo se agrega en las plantillas
+  // que la declaran, para que la cantidad de params coincida con la de Meta.
+  if (template.requiresCancellationCutoff) {
+    bodyParameters.push({
+      type: 'text',
+      text: data.cancellationCutoff || DEFAULT_CANCELLATION_CUTOFF,
+    });
+  }
+
   return {
     messaging_product: 'whatsapp',
     to: toPhone,
@@ -156,13 +191,7 @@ export function buildReminderRequestBody(
       components: [
         {
           type: 'body',
-          parameters: [
-            { type: 'text', text: data.patientName },
-            { type: 'text', text: data.treatmentName ?? 'tu sesión' },
-            { type: 'text', text: fecha },
-            { type: 'text', text: hora },
-            { type: 'text', text: data.clinicName || 'nuestro consultorio' },
-          ],
+          parameters: bodyParameters,
         },
         {
           type: 'button',

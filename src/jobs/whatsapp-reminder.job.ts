@@ -12,6 +12,7 @@ import {
 import {
   claimReminder,
   countSentToday,
+  countSentThisMonth,
   deleteClaim,
   findCandidateAppointments,
   findExistingOffsets,
@@ -115,9 +116,31 @@ async function processTenant(schemaName: string): Promise<number> {
   const work = planWork(candidates, settings.offsets, existing);
   if (work.length === 0) return 0;
 
+  // Cupo mensual del tenant (lo que incluye su plan). Al agotarse se pausan los
+  // envíos de ESTE tenant hasta el mes que viene (no corta la corrida global,
+  // distinto de DailyLimitReached). Si el cupo alcanza para algunos pero no
+  // todos los turnos due, se envían los más próximos y el resto se difiere.
+  const monthlyLimit = settings.monthlyLimitOverride ?? config.whatsappMonthlyLimit;
+  const sentThisMonth = await countSentThisMonth(sql, schemaName);
+  const remaining = monthlyLimit - sentThisMonth;
+  if (remaining <= 0) {
+    log.info(
+      { schema: schemaName, sentThisMonth, monthlyLimit },
+      'Cupo mensual de WhatsApp agotado: se pausan los envíos del tenant',
+    );
+    return 0;
+  }
+  const quotaWork = work.length > remaining ? work.slice(0, remaining) : work;
+  if (quotaWork.length < work.length) {
+    log.info(
+      { schema: schemaName, deferred: work.length - quotaWork.length, remaining },
+      'Cupo mensual insuficiente para todos los turnos due: se difieren algunos',
+    );
+  }
+
   let sent = 0;
-  for (let i = 0; i < work.length; i += SEND_BATCH_SIZE) {
-    const batch = work.slice(i, i + SEND_BATCH_SIZE);
+  for (let i = 0; i < quotaWork.length; i += SEND_BATCH_SIZE) {
+    const batch = quotaWork.slice(i, i + SEND_BATCH_SIZE);
     const results = await Promise.allSettled(
       batch.map((w) => sendOne(schemaName, client, settings, w)),
     );
@@ -212,6 +235,7 @@ async function sendOne(
         clinicName: settings.clinicName,
         when: new Date(appt.datetime),
         treatmentName: appt.treatmentName,
+        cancellationCutoff: settings.cancellationCutoff,
       },
       { tenantSchema: schemaName, appointmentId: appt.id },
     );
