@@ -177,7 +177,7 @@ export const reminderMessages = pgTable(
     response: text('response').default('none').notNull(),
     respondedAt: timestamptz('responded_at'),
     superseded: boolean('superseded').default(false).notNull(),
-    createdAt: timestamp('created_at').defaultNow().notNull(),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
   },
   (t) => [
     uniqueIndex('uniq_reminder_messages_appt_offset')
