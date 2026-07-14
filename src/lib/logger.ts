@@ -30,6 +30,7 @@ export const REDACT_PATHS = [
   'refreshToken',
   'access_token',
   'refresh_token',
+  'cardToken',
   'cardTokenId',
   'card_token_id',
   'payerEmail',

@@ -1,4 +1,5 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants,
@@ -58,17 +59,61 @@ export interface PaymentMethodData {
   expYear: number | null;
 }
 
-// Marca el inicio de una suscripción: guarda el id de MP y deja el estado en
-// pending hasta que el webhook confirme el pago (authorized).
-export async function setSubscriptionPending(
+// Guarda una preapproval pending "en vuelo" (alta nueva, reactivación o cambio
+// de tarjeta) SIN tocar el estado vigente del tenant. El estado real solo cambia
+// cuando MP autoriza: el webhook la promociona a mp_subscription_id (y cancela la
+// anterior si la había). Guarda el email usado para poder comparar en reintentos.
+export async function setPendingReplacement(
+  tenantId: string,
+  pendingSubscriptionId: string,
+  payerEmail: string,
+): Promise<void> {
+  await db
+    .update(tenants)
+    .set({
+      mpPendingSubscriptionId: pendingSubscriptionId,
+      mpPendingPayerEmail: payerEmail,
+      mpPendingCreatedAt: new Date(),
+    })
+    .where(eq(tenants.id, tenantId));
+  invalidateTenantCache(tenantId);
+}
+
+// Limpia la pending de reemplazo en vuelo (p. ej. cuando se cancela o se
+// abandona sin autorizar). No toca la suscripción vigente.
+export async function clearPendingReplacement(tenantId: string): Promise<void> {
+  await db
+    .update(tenants)
+    .set({ mpPendingSubscriptionId: null, mpPendingPayerEmail: null, mpPendingCreatedAt: null })
+    .where(eq(tenants.id, tenantId));
+  invalidateTenantCache(tenantId);
+}
+
+// Activa (o promociona) una suscripción: fija `mpSubscriptionId` como la
+// suscripción vigente del tenant y limpia toda morosidad / cancelación
+// programada / pending en vuelo. Es la primitiva de "promoción" de una pending
+// autorizada: al pasarle el id de la pending, esta queda como la suscripción
+// vigente y se limpian mp_pending_*. Idempotente (fija valores absolutos), así
+// que webhook y service pueden llamarla sin coordinarse.
+export async function setSubscriptionActive(
   tenantId: string,
   mpSubscriptionId: string,
 ): Promise<void> {
   await db
     .update(tenants)
-    // Limpiamos subscriptionEndsAt: si venía de una cancelación a fin de período,
-    // reactivar deja sin efecto ese vencimiento programado.
-    .set({ mpSubscriptionId, subscriptionStatus: 'pending', subscriptionEndsAt: null })
+    .set({
+      mpSubscriptionId,
+      plan: 'active',
+      active: true,
+      subscriptionStatus: 'active',
+      pastDueAt: null,
+      subscriptionEndsAt: null,
+      pastDueReminderSentAt: null,
+      pastDueFinalNoticeSentAt: null,
+      mpPendingSubscriptionId: null,
+      mpPendingPayerEmail: null,
+      mpPendingCreatedAt: null,
+    })
     .where(eq(tenants.id, tenantId));
   invalidateTenantCache(tenantId);
 }
@@ -103,19 +148,55 @@ export async function setCanceledAtPeriodEnd(tenantId: string, endsAt: Date): Pr
 }
 
 // Busca el tenant asociado a una suscripción de MP (usado por el webhook).
+// Matchea tanto la suscripción vigente (mp_subscription_id) como una pending en
+// vuelo (mp_pending_subscription_id): el evento `authorized` de una pending llega
+// con su propio id, y el caller decide si promocionarla comparando contra
+// tenant.mpPendingSubscriptionId.
 export async function findTenantByMpSubscriptionId(
   mpSubscriptionId: string,
 ): Promise<Tenant | null> {
   const [tenant] = await db
     .select()
     .from(tenants)
-    .where(eq(tenants.mpSubscriptionId, mpSubscriptionId))
+    .where(
+      or(
+        eq(tenants.mpSubscriptionId, mpSubscriptionId),
+        eq(tenants.mpPendingSubscriptionId, mpSubscriptionId),
+      ),
+    )
     .limit(1);
   return tenant ?? null;
 }
 
+// Adjunta el id de suscripción de MP a un tenant que todavía no tenía ninguno.
+// Fallback del webhook cuando la suscripción se creó en MP pero la escritura
+// local se perdió: al llegar el evento lo resolvemos por external_reference y
+// recuperamos el id. El guard `mp_subscription_id IS NULL` evita pisar una
+// suscripción vigente en un doble-match raro.
+export async function attachSubscriptionId(
+  tenantId: string,
+  mpSubscriptionId: string,
+): Promise<void> {
+  await db
+    .update(tenants)
+    .set({ mpSubscriptionId })
+    .where(and(eq(tenants.id, tenantId), isNull(tenants.mpSubscriptionId)));
+  invalidateTenantCache(tenantId);
+}
+
+// Busca el tenant por su id. Se usa como fallback de matching del webhook por
+// `external_reference` (que es el tenantId) cuando todavía no teníamos guardado
+// el id de la suscripción. Lectura directa (sin la cache de lib/tenant) para
+// trabajar sobre el estado fresco durante el procesamiento del webhook.
+export async function findTenantById(tenantId: string): Promise<Tenant | null> {
+  const [tenant] = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  return tenant ?? null;
+}
+
 // Guarda (o actualiza) la tarjeta vigente del tenant. Upsert por tenant_id: una
-// fila por tenant, siempre la última tarjeta asociada.
+// fila por tenant, siempre la última tarjeta asociada. El claim del aviso de
+// vencimiento se resetea SOLO si cambió el vencimiento (tarjeta nueva): los
+// cobros mensuales exitosos con la misma tarjeta no deben re-disparar el aviso.
 export async function upsertPaymentMethod(
   tenantId: string,
   data: PaymentMethodData,
@@ -125,7 +206,16 @@ export async function upsertPaymentMethod(
     .values({ tenantId, ...data, updatedAt: new Date() })
     .onConflictDoUpdate({
       target: tenantPaymentMethods.tenantId,
-      set: { ...data, updatedAt: new Date() },
+      set: {
+        ...data,
+        updatedAt: new Date(),
+        expiryNotifiedAt: sql`CASE
+          WHEN ${tenantPaymentMethods.expMonth} IS DISTINCT FROM excluded.exp_month
+            OR ${tenantPaymentMethods.expYear} IS DISTINCT FROM excluded.exp_year
+          THEN NULL
+          ELSE ${tenantPaymentMethods.expiryNotifiedAt}
+        END`,
+      },
     });
 }
 

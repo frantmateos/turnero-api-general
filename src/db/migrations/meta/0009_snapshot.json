@@ -1,5 +1,5 @@
 {
-  "id": "b8c46cc4-3314-4570-ba57-86099cd220de",
+  "id": "c2cb3f6c-ba11-4ca1-a920-6b035d8f64ce",
   "prevId": "c275e6c8-9575-42f9-9e3f-8dd619614af1",
   "version": "7",
   "dialect": "postgresql",
@@ -152,6 +152,12 @@
         "exp_year": {
           "name": "exp_year",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expiry_notified_at": {
+          "name": "expiry_notified_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -487,54 +493,6 @@
           ]
         }
       },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.whatsapp_message_index": {
-      "name": "whatsapp_message_index",
-      "schema": "",
-      "columns": {
-        "wa_message_id": {
-          "name": "wa_message_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "tenant_schema": {
-          "name": "tenant_schema",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "idx_whatsapp_message_index_created_at": {
-          "name": "idx_whatsapp_message_index_created_at",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

@@ -94,6 +94,12 @@ export const config = {
   logLevel: nodeEnv === 'test' ? 'silent' : process.env.LOG_LEVEL ?? 'info',
   port: Number(process.env.PORT ?? 3001),
   corsOrigin,
+  // Cantidad de proxies confiables delante de la app. Fastify toma la IP real
+  // saltando exactamente estos hops del X-Forwarded-For; con un número acotado,
+  // un atacante NO puede spoofear su IP para saltear el rate limit (card-testing).
+  // Railway solo = 1; Cloudflare + Railway = 2. `trustProxy: true` (ilimitado)
+  // sería inseguro. Configurable por TRUSTED_PROXY_HOPS.
+  trustedProxyHops: Number(process.env.TRUSTED_PROXY_HOPS ?? 1),
   appUrl: validatedAppUrl(),
   // Email (Resend) — opcional en dev, requerido en prod
   resendApiKey: optional('RESEND_API_KEY'),

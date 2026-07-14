@@ -1,4 +1,15 @@
-import { boolean, index, integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -6,13 +17,34 @@ export const tenants = pgTable('tenants', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
   schemaName: text('schema_name').unique().notNull(),
-  plan: text('plan').default('trial').notNull(), // trial | active | suspended | cancelled
+  plan: text('plan').default('trial').notNull(), // trial | active | expired | past_due | paused | canceled
   active: boolean('active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   slug: text('slug').unique().notNull(),
   trialEndsAt: timestamptz('trial_ends_at'),
   mpSubscriptionId: text('mp_subscription_id'),
-  subscriptionStatus: text('subscription_status'), // trialing | active | past_due | canceled | paused
+  subscriptionStatus: text('subscription_status'), // pending | active | past_due | canceled | paused
+  // Preapproval `pending` "en vuelo" para un reemplazo (cambio de tarjeta /
+  // reactivación) cuando ya hay una suscripción vigente. Al autorizarse en MP,
+  // el webhook la promociona a mp_subscription_id y cancela la anterior. En un
+  // alta nueva sin suscripción previa la pending va directo a mp_subscription_id.
+  mpPendingSubscriptionId: text('mp_pending_subscription_id'),
+  // Email de MP con el que se creó la pending en vuelo (puede diferir del email
+  // de Kangu). Se usa para saber si un reintento pide regenerar con otro email.
+  mpPendingPayerEmail: text('mp_pending_payer_email'),
+  // Momento en que se creó la pending en curso (alta nueva o reemplazo). Lo usa
+  // el cron de conciliación para sincronizar pendings viejas y abandonar las que
+  // llevan demasiado sin autorizarse. Se limpia al promover o cancelar la pending.
+  mpPendingCreatedAt: timestamptz('mp_pending_created_at'),
+  // Modelo "cobro propio" (Payments API): la tarjeta vive en MP bajo un customer;
+  // acá guardamos solo las referencias (nunca el PAN). El cron dispara cada cobro.
+  mpCustomerId: text('mp_customer_id'),
+  mpCardId: text('mp_card_id'),
+  // Ancla de recurrencia: cuándo toca el próximo cobro. Fuente de verdad del ciclo
+  // (MP ya no gestiona la recurrencia en este modelo).
+  nextChargeAt: timestamptz('next_charge_at'),
+  // Reintentos del período en curso (se resetea al cobrar OK).
+  billingRetryCount: integer('billing_retry_count').default(0).notNull(),
   pastDueAt: timestamptz('past_due_at'),
   // Fecha hasta la que el tenant conserva acceso tras cancelar (= next_payment_date
   // del período ya pagado). Mientras subscriptionStatus='canceled' y esta fecha es
@@ -28,6 +60,8 @@ export const tenants = pgTable('tenants', {
 }, (t) => [
   // El webhook de MP busca el tenant por mp_subscription_id en cada evento.
   index('idx_tenants_mp_subscription_id').on(t.mpSubscriptionId),
+  // El webhook también resuelve por la pending en vuelo antes de promocionarla.
+  index('idx_tenants_mp_pending_subscription_id').on(t.mpPendingSubscriptionId),
 ]);
 
 export const users = pgTable('users', {
@@ -67,8 +101,57 @@ export const tenantPaymentMethods = pgTable('tenant_payment_method', {
   lastFour: text('last_four'), // "0604"
   expMonth: integer('exp_month'), // 1-12
   expYear: integer('exp_year'), // 2030
+  // Claim del aviso "tu tarjeta está por vencer" (job card-expiry-reminder).
+  // Se limpia cuando cambia el vencimiento (tarjeta nueva = nuevo ciclo de aviso).
+  expiryNotifiedAt: timestamptz('expiry_notified_at'),
   updatedAt: timestamptz('updated_at').defaultNow().notNull(),
 });
+
+// Log crudo de notificaciones de MercadoPago. Sirve para auditoría (qué mandó
+// MP y qué hicimos) y para dedupe de reintentos. La idempotencia principal sigue
+// siendo el patch por estado absoluto en webhook.ts; esto es una segunda barrera.
+// `mpEventId` es el id de la notificación (query `id` o body `id`); puede venir
+// null en algunos eventos, por eso el índice de dedupe es parcial (solo cuando
+// hay id estable). El `payload` es el body crudo para poder reprocesar/auditar.
+export const mpWebhookEvents = pgTable('mp_webhook_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  mpEventId: text('mp_event_id'),
+  topic: text('topic'), // subscription_preapproval | subscription_authorized_payment | ...
+  resourceId: text('resource_id'), // data.id del recurso (preapproval / authorized_payment)
+  signatureValid: boolean('signature_valid').notNull(),
+  payload: jsonb('payload'),
+  processingStatus: text('processing_status').notNull(), // received | processed | failed | ignored
+  errorDetail: text('error_detail'),
+  receivedAt: timestamptz('received_at').defaultNow().notNull(),
+}, (t) => [
+  // Dedupe de reintentos de MP: una misma notificación (topic+resource+eventId)
+  // se procesa una sola vez. Parcial porque mp_event_id puede ser null (no
+  // deduplicamos eventos sin id estable; caen a la idempotencia por estado).
+  uniqueIndex('uq_mp_webhook_events_dedupe')
+    .on(t.topic, t.resourceId, t.mpEventId)
+    .where(sql`${t.mpEventId} is not null`),
+]);
+
+// Log de cada intento de cobro (modelo "cobro propio"). Auditoría + dunning +
+// idempotencia (el unique de idempotency_key evita doble cobro ante reintentos
+// del cron/webhook) + reporte. Una fila por intento.
+export const billingCharges = pgTable('billing_charges', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  mpPaymentId: text('mp_payment_id'),
+  amount: integer('amount').notNull(),
+  periodStart: timestamptz('period_start'), // inicio del período que cubre el cobro
+  status: text('status').notNull(), // approved | rejected | in_process | error
+  statusDetail: text('status_detail'), // cc_rejected_* | accredited | pending_challenge | ...
+  kind: text('kind').notNull(), // initial | recurring | card_change
+  // Clave de idempotencia = tenant:period[:attempt]; evita cobrar dos veces.
+  idempotencyKey: text('idempotency_key').notNull().unique(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('idx_billing_charges_tenant_id').on(t.tenantId),
+]);
 
 // Refresh tokens de sesión. Se persiste solo el sha256 del token opaco (el
 // plano solo lo tiene el cliente). Las filas rotadas quedan con revoked_at en
@@ -106,3 +189,5 @@ export type Tenant = typeof tenants.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type TenantPaymentMethod = typeof tenantPaymentMethods.$inferSelect;
 export type RefreshToken = typeof refreshTokens.$inferSelect;
+export type MpWebhookEvent = typeof mpWebhookEvents.$inferSelect;
+export type BillingCharge = typeof billingCharges.$inferSelect;
