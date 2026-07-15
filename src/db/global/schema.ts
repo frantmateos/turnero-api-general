@@ -21,6 +21,11 @@ export const tenants = pgTable('tenants', {
   active: boolean('active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   slug: text('slug').unique().notNull(),
+  // Slug público editable del link de auto-reserva (app.com/reservar/<booking_slug>).
+  // Separado de `slug` (que está atado al schema name y es inmutable): la clínica
+  // puede editarlo. Unique global porque la ruta pública resuelve el tenant por
+  // este valor ANTES de conocer su schema. Nullable: solo se setea al activar.
+  bookingSlug: text('booking_slug').unique(),
   trialEndsAt: timestamptz('trial_ends_at'),
   mpSubscriptionId: text('mp_subscription_id'),
   subscriptionStatus: text('subscription_status'), // pending | active | past_due | canceled | paused

@@ -30,6 +30,8 @@ import { packagesRoutes } from './modules/packages/router.js';
 import { packageTemplatesRoutes } from './modules/package-templates/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
+import { bookingRoutes } from './modules/booking/router.js';
+import { publicBookingRoutes } from './modules/public-booking/router.js';
 import { salesRoutes } from './modules/sales/router.js';
 import { billingRoutes } from './modules/billing/router.js';
 import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
@@ -147,6 +149,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(
     async (instance: FastifyInstance): Promise<void> => {
       await instance.register(authRoutes);
+      // Auto-reserva pública (sin auth). Resuelve el tenant por booking_slug
+      // dentro de cada handler; NO usa tenantGuard ni el grupo :tenantId.
+      await instance.register(publicBookingRoutes);
 
       await instance.register(
         async (tenantInstance: FastifyInstance): Promise<void> => {
@@ -181,6 +186,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(settingsRoutes);
           await tenantInstance.register(billingRoutes);
           await tenantInstance.register(remindersRoutes);
+          await tenantInstance.register(bookingRoutes);
         },
         { prefix: '/:tenantId' },
       );

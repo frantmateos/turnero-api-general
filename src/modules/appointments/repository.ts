@@ -10,6 +10,7 @@ import {
   packageTreatments,
   packages,
   reminderMessages,
+  settings,
   treatments,
   type Appointment,
   type AppointmentPayment,
@@ -154,6 +155,39 @@ export async function setAttendance(
     .where(eq(appointments.id, id))
     .returning();
   return row;
+}
+
+// Ajusta el contador de ausencias del paciente (delta ±1, mínimo 0) y devuelve
+// el nuevo valor. Alimenta el auto-bloqueo del booking online.
+export async function adjustClientNoShow(
+  db: TenantDbOrTx,
+  clientId: string,
+  delta: number,
+): Promise<number> {
+  const [row] = await db
+    .update(clients)
+    .set({ noShowCount: sql`GREATEST(0, ${clients.noShowCount} + ${delta})` })
+    .where(eq(clients.id, clientId))
+    .returning({ noShowCount: clients.noShowCount });
+  return row?.noShowCount ?? 0;
+}
+
+export async function blockClientFromBooking(db: TenantDbOrTx, clientId: string): Promise<void> {
+  await db
+    .update(clients)
+    .set({ blockedFromBooking: true })
+    .where(eq(clients.id, clientId));
+}
+
+// Lee un setting entero del tenant (para el umbral de auto-bloqueo).
+export async function settingInt(db: TenantDbOrTx, key: string, fallback: number): Promise<number> {
+  const [row] = await db
+    .select({ value: settings.value })
+    .from(settings)
+    .where(eq(settings.key, key))
+    .limit(1);
+  const n = row ? Number.parseInt(row.value, 10) : NaN;
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export async function remove(db: TenantDbOrTx, id: string): Promise<Appointment | undefined> {

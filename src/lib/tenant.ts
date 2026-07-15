@@ -16,10 +16,38 @@ interface CachedTenant {
 }
 
 const tenantCache = new Map<string, CachedTenant>();
+// Cache separado para el lookup público por booking_slug. Mismo TTL. Se invalida
+// entero al editar el slug de cualquier tenant (evento poco frecuente).
+const bookingSlugCache = new Map<string, CachedTenant>();
 
 export function invalidateTenantCache(tenantId?: string): void {
   if (tenantId) tenantCache.delete(tenantId);
   else tenantCache.clear();
+}
+
+// Invalida el cache de resolución por booking_slug. Se llama al crear/editar el
+// slug público desde el módulo de configuración de reservas.
+export function invalidateBookingSlugCache(): void {
+  bookingSlugCache.clear();
+}
+
+// Resuelve un tenant por su booking_slug público (auto-reserva). Espeja
+// lookupTenantById pero contra la columna booking_slug. Usado por las rutas
+// públicas sin auth, por eso NO adjunta req.user ni valida cross-tenant.
+export async function lookupTenantByBookingSlug(slug: string): Promise<Tenant | null> {
+  const cached = bookingSlugCache.get(slug);
+  if (cached && cached.expiresAt > Date.now()) return cached.tenant;
+
+  const [tenant] = await db
+    .select()
+    .from(tenants)
+    .where(eq(tenants.bookingSlug, slug))
+    .limit(1);
+
+  if (tenant) {
+    bookingSlugCache.set(slug, { tenant, expiresAt: Date.now() + TENANT_CACHE_TTL_MS });
+  }
+  return tenant ?? null;
 }
 
 async function lookupTenantById(id: string): Promise<Tenant | null> {

@@ -1,0 +1,142 @@
+import type { BookingConfig } from '../booking/config.js';
+import type { OccupiedInterval } from './repository.js';
+import { instantToMinutes, localInstant } from './time.js';
+
+// Ventana horaria (minutos desde medianoche) — de la clínica o de un profesional.
+export interface ScheduleWindow {
+  startMin: number;
+  endMin: number;
+}
+
+export interface AvailabilityInput {
+  date: string; // 'YYYY-MM-DD' (AR)
+  durationMinutes: number;
+  config: BookingConfig;
+  occupied: OccupiedInterval[];
+  now: Date;
+  // Ventanas de atención de la clínica para ESE día (horario semanal). Vacío = cerrado.
+  dayWindows: ScheduleWindow[];
+  // Camillas habilitadas para el servicio. null = todas (1..boxesCount).
+  allowedRooms: number[] | null;
+  // Solo cuando operatorRequired:
+  eligibleEmployeeIds: string[];
+  schedulesByEmployee: Map<string, ScheduleWindow[]>;
+  employeesOff: Set<string>;
+  employeeFilter?: string | null;
+}
+
+// Resultado de evaluar un slot: si es reservable y con qué recurso concreto se
+// materializaría (para el insert). Sin operador, employeeId = null.
+export interface SlotAssignment {
+  ok: boolean;
+  room: number | null;
+  employeeId: string | null;
+}
+
+interface OccInMinutes {
+  start: number;
+  end: number;
+  room: number | null;
+  employeeId: string | null;
+}
+
+// Pre-computa los intervalos ocupados en minutos del día, expandidos por el
+// buffer en ambos extremos (garantiza `buffer` de separación real).
+function toMinuteOccupancy(input: AvailabilityInput): OccInMinutes[] {
+  const buffer = input.config.bufferMinutes;
+  return input.occupied.map((o) => {
+    const start = instantToMinutes(o.start, input.date);
+    return {
+      start: start - buffer,
+      end: start + o.durationMinutes + buffer,
+      room: o.room,
+      employeeId: o.employeeId,
+    };
+  });
+}
+
+function overlaps(aStart: number, aEnd: number, bStart: number, bEnd: number): boolean {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+// Camillas habilitadas para el servicio (resuelve null → todas).
+function allowedRoomSet(input: AvailabilityInput): number[] {
+  if (input.allowedRooms && input.allowedRooms.length > 0) return input.allowedRooms;
+  return Array.from({ length: input.config.boxesCount }, (_, i) => i + 1);
+}
+
+// Evalúa un slot que empieza en `startMin` (minutos desde medianoche AR).
+export function evaluateSlot(
+  input: AvailabilityInput,
+  occ: OccInMinutes[],
+  startMin: number,
+): SlotAssignment {
+  const NO: SlotAssignment = { ok: false, room: null, employeeId: null };
+  const { config, durationMinutes } = input;
+  const endMin = startMin + durationMinutes;
+
+  // Antelación mínima.
+  const instant = localInstant(input.date, startMin);
+  if (instant.getTime() < input.now.getTime() + config.minNoticeHours * 3600_000) return NO;
+
+  // Dentro del horario de atención de la clínica (alguna ventana del día lo contiene).
+  const withinClinic = input.dayWindows.some((w) => startMin >= w.startMin && endMin <= w.endMin);
+  if (!withinClinic) return NO;
+
+  const overlapping = occ.filter((o) => overlaps(startMin, endMin, o.start, o.end));
+
+  // Capacidad: camillas habilitadas para el servicio que estén libres.
+  const allowed = allowedRoomSet(input);
+  const usedRooms = new Set(
+    overlapping.map((o) => o.room).filter((r): r is number => r != null),
+  );
+  const assignedRoom = allowed.find((r) => !usedRooms.has(r));
+  if (assignedRoom === undefined) return NO;
+
+  // Sin operador requerido: alcanza con camilla libre.
+  if (!config.operatorRequired) {
+    return { ok: true, room: assignedRoom, employeeId: null };
+  }
+
+  // Con operador: buscar uno elegible, agendado y libre.
+  const candidates = input.eligibleEmployeeIds.filter(
+    (id) => !input.employeesOff.has(id) && (!input.employeeFilter || input.employeeFilter === id),
+  );
+  for (const empId of candidates) {
+    const windows = input.schedulesByEmployee.get(empId) ?? [];
+    const scheduled = windows.some((w) => startMin >= w.startMin && endMin <= w.endMin);
+    if (!scheduled) continue;
+    const busy = overlapping.some((o) => o.employeeId === empId);
+    if (busy) continue;
+    return { ok: true, room: assignedRoom, employeeId: empId };
+  }
+  return NO;
+}
+
+// Lista los horarios de inicio disponibles ('HH:MM') para el día, recorriendo
+// cada ventana de atención de la clínica.
+export function computeSlots(input: AvailabilityInput): string[] {
+  const occ = toMinuteOccupancy(input);
+  const step = input.config.slotIntervalMinutes;
+  const seen = new Set<number>();
+  const out: string[] = [];
+
+  for (const w of input.dayWindows) {
+    for (let t = w.startMin; t + input.durationMinutes <= w.endMin; t += step) {
+      if (seen.has(t)) continue;
+      seen.add(t);
+      if (evaluateSlot(input, occ, t).ok) {
+        out.push(`${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`);
+      }
+    }
+  }
+  out.sort();
+  return out;
+}
+
+// Resuelve la asignación concreta (room/employee) para un horario dado, o null si
+// dejó de estar disponible (revalidación en el momento de confirmar).
+export function resolveAssignment(input: AvailabilityInput, startMin: number): SlotAssignment {
+  const occ = toMinuteOccupancy(input);
+  return evaluateSlot(input, occ, startMin);
+}

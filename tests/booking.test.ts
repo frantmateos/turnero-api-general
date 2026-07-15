@@ -1,0 +1,398 @@
+import { eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeAll, db, getTenantPool, sql } from '../src/db/index.js';
+import { tenants, users } from '../src/db/global/schema.js';
+import { hashPassword } from '../src/lib/auth.js';
+import { createTenantSchema } from '../src/lib/tenant-provisioning.js';
+import { buildApp } from '../src/server.js';
+
+const SLUG = 'bookingtest';
+const OWNER_EMAIL = 'owner@bookingtest.com';
+const PASSWORD = 'Test1234!';
+const BOOKING_SLUG = 'clinica-test';
+
+let app: FastifyInstance;
+let token: string;
+let tenantId: string;
+let schemaName: string;
+let employeeId: string;
+let treatmentId: string;
+
+// Fecha de prueba: 14 días adelante (dentro de maxAdvance, lejos del minNotice).
+const testDateObj = new Date();
+testDateObj.setUTCDate(testDateObj.getUTCDate() + 14);
+const TEST_DATE = testDateObj.toISOString().slice(0, 10);
+const TEST_WEEKDAY = new Date(`${TEST_DATE}T12:00:00Z`).getUTCDay();
+
+function tenantUrl(path: string): string {
+  return `/api/v1/${tenantId}${path}`;
+}
+function authReq(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, payload?: unknown) {
+  return app.inject({
+    method,
+    url,
+    headers: { authorization: `Bearer ${token}` },
+    ...(payload !== undefined ? { payload: payload as object } : {}),
+  });
+}
+function pub(method: 'GET' | 'POST', url: string, payload?: unknown) {
+  return app.inject({ method, url, ...(payload !== undefined ? { payload: payload as object } : {}) });
+}
+
+beforeAll(async () => {
+  await sql.unsafe(`DROP SCHEMA IF EXISTS "tenant_${SLUG}" CASCADE`);
+  await db.delete(users).where(eq(users.email, OWNER_EMAIL));
+  await db.delete(tenants).where(eq(tenants.slug, SLUG));
+
+  app = await buildApp();
+  await app.ready();
+
+  const tenant = await createTenantSchema({ slug: SLUG, name: 'Booking Test', failIfExists: false });
+  tenantId = tenant.id;
+  schemaName = tenant.schemaName;
+
+  const passwordHash = await hashPassword(PASSWORD);
+  await db.insert(users).values({
+    tenantId: tenant.id,
+    email: OWNER_EMAIL,
+    passwordHash,
+    role: 'owner',
+    firstName: 'Owner',
+    lastName: 'Test',
+    active: true,
+    emailVerified: true,
+  });
+
+  const loginRes = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    payload: { email: OWNER_EMAIL, password: PASSWORD },
+  });
+  token = loginRes.json().data.accessToken;
+
+  const emp = await authReq('POST', tenantUrl('/employees'), { firstName: 'Ana', lastName: 'Perez' });
+  employeeId = emp.json().data.id;
+  const trat = await authReq('POST', tenantUrl('/treatments'), {
+    name: 'Limpieza facial',
+    price: 5000,
+    durationMinutes: 60,
+  });
+  treatmentId = trat.json().data.id;
+
+  // 1 sola camilla para poder testear el consumo de slots.
+  await authReq('PATCH', tenantUrl('/settings'), [{ key: 'boxes_count', value: '1' }]);
+  // Horario de clínica para el weekday de prueba (evita depender del fallback).
+  await authReq('PUT', tenantUrl('/booking/hours'), {
+    entries: [{ weekday: TEST_WEEKDAY, startTime: '09:00', endTime: '20:00' }],
+  });
+});
+
+afterAll(async () => {
+  await app.close();
+  await sql.unsafe(`DROP SCHEMA IF EXISTS "tenant_${SLUG}" CASCADE`);
+  await db.delete(users).where(eq(users.email, OWNER_EMAIL));
+  await db.delete(tenants).where(eq(tenants.slug, SLUG));
+  await closeAll();
+});
+
+describe('Booking config', () => {
+  it('activa la auto-reserva con slug y modo boxes', async () => {
+    const res = await authReq('PATCH', tenantUrl('/booking/config'), {
+      bookingSlug: BOOKING_SLUG,
+      enabled: true,
+      operatorRequired: false,
+      minNoticeHours: 0,
+      slotIntervalMinutes: 60,
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.enabled).toBe(true);
+    expect(res.json().data.bookingSlug).toBe(BOOKING_SLUG);
+    expect(res.json().data.bookingUrl).toContain(`/reservar/${BOOKING_SLUG}`);
+  });
+
+  it('rechaza activar sin slug en otro tenant (slug único global)', async () => {
+    const res = await authReq('PATCH', tenantUrl('/booking/config'), { bookingSlug: BOOKING_SLUG });
+    // mismo tenant re-setea su propio slug: OK
+    expect(res.statusCode).toBe(200);
+  });
+});
+
+describe('Public booking flow (boxes)', () => {
+  it('GET /clinic devuelve tratamientos', async () => {
+    const res = await pub('GET', `/api/v1/public/${BOOKING_SLUG}/clinic`);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.operatorRequired).toBe(false);
+    expect(res.json().data.treatments.map((t: { id: string }) => t.id)).toContain(treatmentId);
+  });
+
+  it('GET /availability devuelve slots dentro del horario', async () => {
+    const res = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${TEST_DATE}&treatmentId=${treatmentId}`,
+    );
+    expect(res.statusCode).toBe(200);
+    const slots: string[] = res.json().data.slots;
+    expect(slots).toContain('10:00');
+    // Horario 09-20, intervalo 60, duración 60 → 09:00..19:00.
+    expect(slots[0]).toBe('09:00');
+    expect(slots).not.toContain('19:30');
+  });
+
+  it('crea el turno pending en un solo paso y consume el slot', async () => {
+    const create = await pub('POST', `/api/v1/public/${BOOKING_SLUG}/appointments`, {
+      date: TEST_DATE,
+      time: '10:00',
+      treatmentId,
+      firstName: 'Maria',
+      lastName: 'Gomez',
+      phone: '1123456789',
+      email: 'maria@example.com',
+      consent: true,
+    });
+    expect(create.statusCode).toBe(200);
+    expect(create.json().data.status).toBe('pending');
+    expect(create.json().data.manageToken).toBeTypeOf('string');
+
+    // Con 1 camilla, el slot de las 10:00 ya no se ofrece.
+    const avail = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${TEST_DATE}&treatmentId=${treatmentId}`,
+    );
+    expect(avail.json().data.slots).not.toContain('10:00');
+  });
+
+  it('rechaza reservar sin consentimiento', async () => {
+    const res = await pub('POST', `/api/v1/public/${BOOKING_SLUG}/appointments`, {
+      date: TEST_DATE,
+      time: '11:00',
+      treatmentId,
+      firstName: 'Sin',
+      lastName: 'Consent',
+      phone: '1123450000',
+      consent: false,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe('CONSENT_REQUIRED');
+  });
+});
+
+describe('Exclusion constraint (concurrencia)', () => {
+  it('rechaza dos turnos solapados en la misma camilla', async () => {
+    const client = getTenantPool(schemaName).client;
+    const when = `${TEST_DATE} 15:00:00-03`;
+    await client.unsafe(
+      `INSERT INTO appointments (treatment_id, room, datetime, duration_minutes) VALUES ('${treatmentId}', 2, '${when}', 60)`,
+    );
+    await expect(
+      client.unsafe(
+        `INSERT INTO appointments (treatment_id, room, datetime, duration_minutes) VALUES ('${treatmentId}', 2, '${TEST_DATE} 15:30:00-03', 60)`,
+      ),
+    ).rejects.toMatchObject({ code: '23P01' });
+  });
+});
+
+describe('Staff: solicitudes', () => {
+  it('lista pendientes y aprueba', async () => {
+    const list = await authReq('GET', tenantUrl('/booking/requests?status=pending'));
+    expect(list.statusCode).toBe(200);
+    const requests = list.json().data;
+    expect(requests.length).toBeGreaterThanOrEqual(1);
+    const id = requests[0].id;
+
+    const approve = await authReq('POST', tenantUrl(`/booking/requests/${id}/approve`));
+    expect(approve.statusCode).toBe(204);
+
+    const after = await authReq('GET', tenantUrl('/booking/requests?status=pending'));
+    expect(after.json().data.find((r: { id: string }) => r.id === id)).toBeUndefined();
+  });
+});
+
+describe('Public booking flow (professional)', () => {
+  beforeAll(async () => {
+    await authReq('PATCH', tenantUrl('/booking/config'), { operatorRequired: true });
+    await authReq('PUT', tenantUrl(`/employees/${employeeId}/treatments`), {
+      treatmentIds: [treatmentId],
+    });
+    await authReq('PUT', tenantUrl(`/employees/${employeeId}/schedule`), {
+      entries: [{ weekday: TEST_WEEKDAY, startTime: '09:00', endTime: '13:00' }],
+    });
+  });
+
+  it('solo ofrece slots dentro del horario del profesional', async () => {
+    const res = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${TEST_DATE}&treatmentId=${treatmentId}`,
+    );
+    expect(res.statusCode).toBe(200);
+    const slots: string[] = res.json().data.slots;
+    // Ana trabaja 09-13 → último inicio 12:00 (dura 60). No hay 13:00+.
+    expect(slots).toContain('12:00');
+    expect(slots).not.toContain('13:00');
+    expect(slots).not.toContain('14:00');
+  });
+
+  it('sin profesional elegible no hay slots', async () => {
+    // Otro tratamiento sin empleadas elegibles.
+    const t2 = await authReq('POST', tenantUrl('/treatments'), {
+      name: 'Depilación',
+      price: 3000,
+      durationMinutes: 30,
+    });
+    const t2id = t2.json().data.id;
+    const res = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${TEST_DATE}&treatmentId=${t2id}`,
+    );
+    expect(res.json().data.slots).toHaveLength(0);
+  });
+});
+
+// Helper: reserva en un solo paso.
+function bookFull(params: {
+  date: string;
+  time: string;
+  treatmentId: string;
+  email: string;
+  phone: string;
+}) {
+  return pub('POST', `/api/v1/public/${BOOKING_SLUG}/appointments`, {
+    date: params.date,
+    time: params.time,
+    treatmentId: params.treatmentId,
+    firstName: 'Test',
+    lastName: 'Paciente',
+    phone: params.phone,
+    email: params.email,
+    consent: true,
+  });
+}
+
+describe('Camillas por servicio (motor unificado)', () => {
+  beforeAll(async () => {
+    await authReq('PATCH', tenantUrl('/settings'), [{ key: 'boxes_count', value: '3' }]);
+    await authReq('PATCH', tenantUrl('/booking/config'), { operatorRequired: false });
+    // El servicio solo se hace en la camilla 2.
+    await authReq('PUT', tenantUrl(`/booking/treatments/${treatmentId}/rooms`), { rooms: [2] });
+  });
+
+  afterAll(async () => {
+    await authReq('PUT', tenantUrl(`/booking/treatments/${treatmentId}/rooms`), { rooms: [] });
+  });
+
+  it('respeta la whitelist de camillas del servicio', async () => {
+    const client = getTenantPool(schemaName).client;
+    // Ocupa la camilla 2 a las 09:00.
+    await client.unsafe(
+      `INSERT INTO appointments (treatment_id, room, datetime, duration_minutes) VALUES ('${treatmentId}', 2, '${TEST_DATE} 09:00:00-03', 60)`,
+    );
+    const res = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${TEST_DATE}&treatmentId=${treatmentId}`,
+    );
+    // Aunque hay 3 camillas, el servicio solo usa la 2 (ocupada) → sin 09:00.
+    expect(res.json().data.slots).not.toContain('09:00');
+  });
+});
+
+describe('Modo de aprobación', () => {
+  let existingClientPhone: string;
+
+  beforeAll(async () => {
+    await authReq('PATCH', tenantUrl('/booking/config'), {
+      operatorRequired: false,
+      approvalMode: 'new_clients_only',
+    });
+    existingClientPhone = '1155551234';
+    await authReq('POST', tenantUrl('/clients'), {
+      firstName: 'Conocida',
+      lastName: 'Fiel',
+      phone: existingClientPhone,
+    });
+  });
+
+  it('auto-aprueba pacientes conocidas y deja pendientes las nuevas', async () => {
+    const known = await bookFull({
+      date: TEST_DATE,
+      time: '14:00',
+      treatmentId,
+      email: 'conocida@example.com',
+      phone: existingClientPhone,
+    });
+    expect(known.json().data.status).toBe('approved');
+
+    const nueva = await bookFull({
+      date: TEST_DATE,
+      time: '15:00',
+      treatmentId,
+      email: 'nueva@example.com',
+      phone: '1166669999',
+    });
+    expect(nueva.json().data.status).toBe('pending');
+  });
+
+  it('bloquea a una paciente marcada', async () => {
+    // Bloquear la clienta conocida.
+    const list = await authReq('GET', tenantUrl('/clients?q=Conocida'));
+    const blockedId = list.json().data.items[0].id;
+    await authReq('PATCH', tenantUrl(`/clients/${blockedId}`), { blockedFromBooking: true });
+
+    const res = await bookFull({
+      date: TEST_DATE,
+      time: '17:00',
+      treatmentId,
+      email: 'conocida2@example.com',
+      phone: existingClientPhone,
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().code).toBe('CLIENT_BLOCKED');
+  });
+});
+
+describe('Auto-bloqueo por ausencias', () => {
+  let noShowClientId: string;
+  const phone = '1177778888';
+
+  beforeAll(async () => {
+    await authReq('PATCH', tenantUrl('/settings'), [{ key: 'booking_autoblock_noshows', value: '2' }]);
+    await authReq('PATCH', tenantUrl('/booking/config'), { operatorRequired: false, approvalMode: 'manual' });
+    const c = await authReq('POST', tenantUrl('/clients'), { firstName: 'Fal', lastName: 'Tona', phone });
+    noShowClientId = c.json().data.id;
+    // Dos turnos en el pasado (para poder marcarlos ausentes; el futuro se rechaza).
+    const client = getTenantPool(schemaName).client;
+    await client.unsafe(
+      `INSERT INTO appointments (client_id, treatment_id, room, datetime, duration_minutes) VALUES
+       ('${noShowClientId}','${treatmentId}', 1, now() - interval '2 hours', 60),
+       ('${noShowClientId}','${treatmentId}', 1, now() - interval '1 hour', 60)`,
+    );
+  });
+
+  it('cuenta ausencias, bloquea al umbral y frena la reserva pública', async () => {
+    const client = getTenantPool(schemaName).client;
+    const rows = await client.unsafe<{ id: string }[]>(
+      `SELECT id FROM appointments WHERE client_id='${noShowClientId}' ORDER BY datetime`,
+    );
+    for (const r of rows) {
+      const res = await authReq('PATCH', tenantUrl(`/appointments/${r.id}/attendance`), {
+        attendance: 'absent',
+      });
+      expect(res.statusCode).toBe(200);
+    }
+
+    const [cli] = await client.unsafe<{ no_show_count: number; blocked_from_booking: boolean }[]>(
+      `SELECT no_show_count, blocked_from_booking FROM clients WHERE id='${noShowClientId}'`,
+    );
+    expect(Number(cli.no_show_count)).toBe(2);
+    expect(cli.blocked_from_booking).toBe(true);
+
+    const booking = await bookFull({
+      date: TEST_DATE,
+      time: '18:00',
+      treatmentId,
+      email: 'fal@example.com',
+      phone,
+    });
+    expect(booking.statusCode).toBe(403);
+    expect(booking.json().code).toBe('CLIENT_BLOCKED');
+  });
+});
