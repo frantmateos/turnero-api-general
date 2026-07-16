@@ -396,3 +396,70 @@ describe('Auto-bloqueo por ausencias', () => {
     expect(booking.json().code).toBe('CLIENT_BLOCKED');
   });
 });
+
+describe('Paquete: la sesión se descuenta al asistir, no al vincular', () => {
+  let pkgId: string;
+  let pkgTreatmentId: string;
+  let apptId: string;
+
+  const usedCount = async (): Promise<number> => {
+    const client = getTenantPool(schemaName).client;
+    const [r] = await client.unsafe<{ sessions_used: number }[]>(
+      `SELECT sessions_used FROM package_treatments WHERE id='${pkgTreatmentId}'`,
+    );
+    return Number(r.sessions_used);
+  };
+
+  beforeAll(async () => {
+    const c = await authReq('POST', tenantUrl('/clients'), {
+      firstName: 'Pkg',
+      lastName: 'Cliente',
+      phone: '1188887777',
+    });
+    const pkgClientId = c.json().data.id;
+    const pkg = await authReq('POST', tenantUrl('/packages'), {
+      clientId: pkgClientId,
+      treatmentSessions: [{ treatmentId, sessionsCount: 3 }],
+      totalPrice: 30000,
+      paymentMode: 'per_session',
+    });
+    pkgId = pkg.json().data.id;
+
+    const client = getTenantPool(schemaName).client;
+    const [pt] = await client.unsafe<{ id: string }[]>(
+      `SELECT id FROM package_treatments WHERE package_id='${pkgId}' AND treatment_id='${treatmentId}'`,
+    );
+    pkgTreatmentId = pt.id;
+    // Turno en el pasado (room 4, libre) para poder marcar asistencia.
+    const [a] = await client.unsafe<{ id: string }[]>(
+      `INSERT INTO appointments (client_id, treatment_id, room, datetime, duration_minutes)
+       VALUES ('${pkgClientId}','${treatmentId}', 4, now() - interval '3 hours', 60) RETURNING id`,
+    );
+    apptId = a.id;
+  });
+
+  it('vincular un turno no-presente NO descuenta la sesión', async () => {
+    const link = await authReq('PATCH', tenantUrl(`/appointments/${apptId}/link-package`), {
+      packageId: pkgId,
+      packageTreatmentId: pkgTreatmentId,
+    });
+    expect(link.statusCode).toBe(200);
+    expect(await usedCount()).toBe(0);
+  });
+
+  it('marcar presente descuenta 1', async () => {
+    const res = await authReq('PATCH', tenantUrl(`/appointments/${apptId}/attendance`), {
+      attendance: 'present',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(await usedCount()).toBe(1);
+  });
+
+  it('marcar ausente devuelve la sesión', async () => {
+    const res = await authReq('PATCH', tenantUrl(`/appointments/${apptId}/attendance`), {
+      attendance: 'absent',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(await usedCount()).toBe(0);
+  });
+});
