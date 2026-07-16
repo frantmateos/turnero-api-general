@@ -246,6 +246,39 @@ export async function sendAppointmentReminderEmail(
   );
 }
 
+// ─── Email 9: Link de pago de seña ───────────────────────────────────────────
+
+export interface DepositLinkData {
+  link: string; // init_point de MercadoPago
+  amount: string; // monto como string "15000.00"
+  clinicName: string;
+  clientName: string;
+  treatmentName: string;
+}
+
+// Le manda al paciente el link para pagar la seña de su turno. El cobro entra en
+// la cuenta de MercadoPago del consultorio (OAuth Connect).
+export async function sendDepositLinkEmail(to: string, data: DepositLinkData): Promise<void> {
+  const amount = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(
+    Number(data.amount) || 0,
+  );
+  const brand = data.clinicName || 'Seña de tu turno';
+  const hola = data.clientName ? `Hola ${data.clientName}, ` : '';
+  await sendEmail(
+    to,
+    `Seña de tu turno${data.clinicName ? ` en ${data.clinicName}` : ''}`,
+    template(
+      `
+      ${h2('Reservá tu turno con una seña')}
+      ${p(`${hola}para confirmar tu turno de <strong>${data.treatmentName}</strong> necesitás abonar una seña de <strong>${amount}</strong>.`)}
+      ${btn(data.link, 'Pagar seña')}
+      ${small('El pago es seguro a través de Mercado Pago. La seña se descuenta del total al momento de tu turno.')}
+    `,
+      brand,
+    ),
+  );
+}
+
 export async function sendTrialExpiringEmail(
   email: string,
   firstName: string,

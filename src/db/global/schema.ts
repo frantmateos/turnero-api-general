@@ -107,6 +107,37 @@ export const tenantPaymentMethods = pgTable('tenant_payment_method', {
   updatedAt: timestamptz('updated_at').defaultNow().notNull(),
 });
 
+// Vinculación OAuth de la cuenta de MercadoPago de cada tenant (MercadoPago
+// Connect). Con estos tokens la plataforma crea cobros de seña EN NOMBRE del
+// tenant: la plata cae directo en SU cuenta (no hay escrow). Los tokens se
+// guardan CIFRADOS (AES-256-GCM, lib/crypto) porque son recuperables (hay que
+// usarlos para llamar a la API de MP). Una fila por tenant: unique en tenant_id.
+// Distinto de tenant_payment_method (que es la tarjeta con la que el tenant paga
+// SU suscripción SaaS); acá el tenant es el COBRADOR, no el pagador.
+export const tenantMpConnections = pgTable('tenant_mp_connection', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  // user_id de MP del vendedor (collector). Sirve para verificar que una cuenta
+  // no se reasigne a otro tenant y para diagnóstico.
+  mpUserId: text('mp_user_id').notNull(),
+  publicKey: text('public_key'),
+  // access_token y refresh_token cifrados (formato iv:tag:ct de lib/crypto).
+  accessTokenEnc: text('access_token_enc').notNull(),
+  refreshTokenEnc: text('refresh_token_enc'),
+  // Vencimiento del access_token (MP: 180 días). El job de conciliación lo
+  // refresca proactivamente antes de que expire.
+  tokenExpiresAt: timestamptz('token_expires_at'),
+  scope: text('scope'),
+  connectedAt: timestamptz('connected_at').defaultNow().notNull(),
+  // Se setea al desvincular (revoke) sin borrar la fila, para auditoría.
+  revokedAt: timestamptz('revoked_at'),
+}, (t) => [
+  index('idx_tenant_mp_connection_mp_user_id').on(t.mpUserId),
+]);
+
 // Log crudo de notificaciones de MercadoPago. Sirve para auditoría (qué mandó
 // MP y qué hicimos) y para dedupe de reintentos. La idempotencia principal sigue
 // siendo el patch por estado absoluto en webhook.ts; esto es una segunda barrera.
@@ -191,3 +222,4 @@ export type TenantPaymentMethod = typeof tenantPaymentMethods.$inferSelect;
 export type RefreshToken = typeof refreshTokens.$inferSelect;
 export type MpWebhookEvent = typeof mpWebhookEvents.$inferSelect;
 export type BillingCharge = typeof billingCharges.$inferSelect;
+export type TenantMpConnection = typeof tenantMpConnections.$inferSelect;

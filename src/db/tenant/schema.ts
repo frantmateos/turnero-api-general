@@ -38,6 +38,11 @@ export const treatments = pgTable('treatments', {
   price: numeric('price', { precision: 10, scale: 2 }).notNull(),
   active: boolean('active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  // Override de seña por tratamiento (pisa la política global de la clínica).
+  // NULL = heredar política global; fixed | percent | full
+  depositMode: text('deposit_mode'),
+  // Valor asociado al modo: monto en 'fixed', porcentaje (0-100) en 'percent'.
+  depositValue: numeric('deposit_value', { precision: 10, scale: 2 }),
 });
 
 export const clients = pgTable('clients', {
@@ -152,6 +157,10 @@ export const appointments = pgTable('appointments', {
   // que la agenda la muestre sin JOIN. none | confirmed | declined.
   confirmationStatus: text('confirmation_status').default('none').notNull(),
   confirmationAt: timestamp('confirmation_at', { withTimezone: true }),
+  // Estado de la seña denormalizado para mostrarlo en la agenda sin JOIN.
+  // none | pending | paid | refunded | expired
+  depositStatus: text('deposit_status').default('none').notNull(),
+  depositAmount: numeric('deposit_amount', { precision: 10, scale: 2 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -199,6 +208,39 @@ export const appointmentPayments = pgTable('appointment_payments', {
   date: timestamptz('date').defaultNow().notNull(),
   notes: text('notes'),
 });
+
+// Ciclo de vida de cada seña generada para un turno. La plata cae en la cuenta
+// MP del tenant (OAuth Connect); esta tabla solo rastrea el estado. Al aprobarse
+// se registra además un appointment_payment (method='mercadopago') para que la
+// caja descuente el saldo automáticamente.
+export const appointmentDeposits = pgTable(
+  'appointment_deposits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appointmentId: uuid('appointment_id')
+      .references(() => appointments.id, { onDelete: 'cascade' })
+      .notNull(),
+    provider: text('provider').notNull(), // mercadopago | transfer | cash
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    // pending | approved | rejected | expired | cancelled | refunded
+    status: text('status').default('pending').notNull(),
+    mpPreferenceId: text('mp_preference_id'),
+    mpPaymentId: text('mp_payment_id'),
+    // "<tenantSchema>:<depositId>" — rutea el pago en el webhook sin contexto.
+    externalReference: text('external_reference').unique(),
+    initPoint: text('init_point'),
+    expiresAt: timestamptz('expires_at'),
+    paidAt: timestamptz('paid_at'),
+    refundedAt: timestamptz('refunded_at'),
+    refundAmount: numeric('refund_amount', { precision: 10, scale: 2 }),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    index('idx_appointment_deposits_appointment_id').on(t.appointmentId),
+    index('idx_appointment_deposits_mp_payment_id').on(t.mpPaymentId),
+    index('idx_appointment_deposits_status').on(t.status),
+  ],
+);
 
 export const packagePayments = pgTable('package_payments', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -291,6 +333,7 @@ export type PackageTemplate = typeof packageTemplates.$inferSelect;
 export type PackageTemplateTreatment = typeof packageTemplateTreatments.$inferSelect;
 export type Appointment = typeof appointments.$inferSelect;
 export type AppointmentPayment = typeof appointmentPayments.$inferSelect;
+export type AppointmentDeposit = typeof appointmentDeposits.$inferSelect;
 export type PackagePayment = typeof packagePayments.$inferSelect;
 export type Product = typeof products.$inferSelect;
 export type ProductSale = typeof productSales.$inferSelect;

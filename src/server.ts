@@ -35,6 +35,9 @@ import { billingRoutes } from './modules/billing/router.js';
 import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 import { whatsappWebhookRoutes } from './modules/reminders/webhook.js';
 import { remindersRoutes } from './modules/reminders/router.js';
+import { mpConnectRoutes, mpConnectPublicRoutes } from './modules/mp-connect/router.js';
+import { depositsRoutes } from './modules/deposits/router.js';
+import { mpDepositsWebhookRoutes } from './modules/deposits/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -140,6 +143,14 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Webhook público de WhatsApp (estados de entrega + respuestas de botón).
   await app.register(whatsappWebhookRoutes);
 
+  // Callback OAuth de MercadoPago Connect (vinculación de cuenta del tenant) —
+  // público, fuera de /api/v1.
+  await app.register(mpConnectPublicRoutes);
+
+  // Webhook público de pagos de seña (app OAuth Connect) — SEPARADO del de
+  // billing (otro endpoint, otro secret).
+  await app.register(mpDepositsWebhookRoutes);
+
   if (config.googleClientId && config.googleClientSecret) {
     await registerGoogleOAuth(app);
   }
@@ -181,6 +192,8 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(settingsRoutes);
           await tenantInstance.register(billingRoutes);
           await tenantInstance.register(remindersRoutes);
+          await tenantInstance.register(mpConnectRoutes);
+          await tenantInstance.register(depositsRoutes);
         },
         { prefix: '/:tenantId' },
       );
