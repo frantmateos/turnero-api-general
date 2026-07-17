@@ -397,6 +397,60 @@ describe('Auto-bloqueo por ausencias', () => {
   });
 });
 
+describe('Allow-list de servicios: se enforce en el write path', () => {
+  let hiddenId: string;
+
+  beforeAll(async () => {
+    await authReq('PATCH', tenantUrl('/settings'), [{ key: 'booking_autoblock_noshows', value: '0' }]);
+    const t = await authReq('POST', tenantUrl('/treatments'), {
+      name: 'No ofrecido online',
+      price: 8000,
+      durationMinutes: 60,
+    });
+    hiddenId = t.json().data.id;
+    // Solo `treatmentId` queda habilitado para reserva online; `hiddenId` NO.
+    await authReq('PATCH', tenantUrl('/booking/config'), {
+      operatorRequired: false,
+      approvalMode: 'instant',
+      allowedTreatments: [treatmentId],
+    });
+  });
+
+  afterAll(async () => {
+    await authReq('PATCH', tenantUrl('/booking/config'), { allowedTreatments: 'all' });
+  });
+
+  it('/clinic no lista el servicio no habilitado', async () => {
+    const res = await pub('GET', `/api/v1/public/${BOOKING_SLUG}/clinic`);
+    const ids = res.json().data.treatments.map((t: { id: string }) => t.id);
+    expect(ids).toContain(treatmentId);
+    expect(ids).not.toContain(hiddenId);
+  });
+
+  it('/availability de un servicio no habilitado devuelve 404', async () => {
+    const res = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${TEST_DATE}&treatmentId=${hiddenId}`,
+    );
+    expect(res.statusCode).toBe(404);
+    expect(res.json().code).toBe('TREATMENT_NOT_FOUND');
+  });
+
+  it('reservar un servicio no habilitado por ID directo devuelve 404', async () => {
+    const res = await pub('POST', `/api/v1/public/${BOOKING_SLUG}/appointments`, {
+      date: TEST_DATE,
+      time: '19:00',
+      treatmentId: hiddenId,
+      firstName: 'Colada',
+      lastName: 'Directa',
+      phone: '1123999888',
+      consent: true,
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().code).toBe('TREATMENT_NOT_FOUND');
+  });
+});
+
 describe('Paquete: la sesión se descuenta al asistir, no al vincular', () => {
   let pkgId: string;
   let pkgTreatmentId: string;

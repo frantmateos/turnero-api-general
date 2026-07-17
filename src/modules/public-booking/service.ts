@@ -55,6 +55,14 @@ export async function loadContext(
   return { tenant, db, cfg };
 }
 
+// Un servicio es reservable online solo si está en la allow-list del tenant
+// (o si la lista es 'all'). Se valida en TODO el write/read path público, no solo
+// en el listado: `/clinic` oculta los no habilitados, pero sin este guard un ID
+// directo podía saltarse el filtro y reservar un servicio no ofrecido online.
+function treatmentAllowed(cfg: BookingConfig, treatmentId: string): boolean {
+  return cfg.allowedTreatments === 'all' || cfg.allowedTreatments.includes(treatmentId);
+}
+
 export async function getClinic(db: TenantDb, cfg: BookingConfig) {
   const [clinicName, treatments] = await Promise.all([
     repo.getSettingValue(db, 'clinic_name'),
@@ -75,7 +83,7 @@ export async function getClinic(db: TenantDb, cfg: BookingConfig) {
 // Empleadas elegibles para el tratamiento (solo si se asignan operadores, para el
 // paso "elegí profesional" del wizard).
 export async function getEligibleEmployees(db: TenantDb, cfg: BookingConfig, treatmentId: string) {
-  if (!cfg.operatorRequired) return [];
+  if (!cfg.operatorRequired || !treatmentAllowed(cfg, treatmentId)) return [];
   return repo.listEligibleEmployees(db, treatmentId);
 }
 
@@ -107,10 +115,13 @@ async function buildInput(
   durationMinutes: number,
   employeeFilter: string | null,
   now: Date,
+  // Al reprogramar, se excluye el propio turno de la ocupación: si no, su slot
+  // actual (y los adyacentes por buffer) aparecerían como tomados por él mismo.
+  excludeAppointmentId: string | null = null,
 ): Promise<AvailabilityInput> {
   const { start, end } = dayBounds(date);
   const [occupied, allHours, allowed] = await Promise.all([
-    repo.occupiedForDay(db, start, end),
+    repo.occupiedForDay(db, start, end, excludeAppointmentId),
     repo.getClinicHours(db),
     repo.allowedRoomsForTreatment(db, treatmentId),
   ]);
@@ -172,7 +183,9 @@ export async function getAvailability(
   params: { date: string; treatmentId: string; employeeId?: string | null },
 ): Promise<{ slots: string[] }> {
   const treatment = await repo.treatmentById(db, params.treatmentId);
-  if (!treatment) throw Errors.notFound('Tratamiento no encontrado', 'TREATMENT_NOT_FOUND');
+  if (!treatment || !treatmentAllowed(cfg, params.treatmentId)) {
+    throw Errors.notFound('Tratamiento no encontrado', 'TREATMENT_NOT_FOUND');
+  }
   if (!(await dateBookable(db, tenant.schemaName, cfg, params.date))) return { slots: [] };
 
   const now = new Date();
@@ -217,7 +230,9 @@ export async function createBooking(
   if (!phone) throw Errors.badRequest('Número de teléfono inválido', 'INVALID_PHONE');
 
   const treatment = await repo.treatmentById(db, params.treatmentId);
-  if (!treatment) throw Errors.notFound('Tratamiento no encontrado', 'TREATMENT_NOT_FOUND');
+  if (!treatment || !treatmentAllowed(cfg, params.treatmentId)) {
+    throw Errors.notFound('Tratamiento no encontrado', 'TREATMENT_NOT_FOUND');
+  }
   if (!(await dateBookable(db, tenant.schemaName, cfg, params.date))) {
     throw Errors.conflict('Ese día no está disponible', 'DATE_UNAVAILABLE');
   }
@@ -449,7 +464,16 @@ export async function getRescheduleSlots(
   if (!appt) throw Errors.notFound('Turno no encontrado', 'BOOKING_NOT_FOUND');
   if (!(await dateBookable(db, tenant.schemaName, cfg, date))) return { slots: [] };
 
-  const input = await buildInput(db, cfg, date, appt.treatmentId, appt.durationMinutes, null, now);
+  const input = await buildInput(
+    db,
+    cfg,
+    date,
+    appt.treatmentId,
+    appt.durationMinutes,
+    null,
+    now,
+    appt.appointmentId,
+  );
   return { slots: computeSlots(input) };
 }
 
@@ -485,6 +509,7 @@ export async function rescheduleBooking(
     appt.durationMinutes,
     null,
     now,
+    appt.appointmentId,
   );
   const assignment = resolveAssignment(input, timeToMinutes(params.time));
   if (!assignment.ok || assignment.room == null) {

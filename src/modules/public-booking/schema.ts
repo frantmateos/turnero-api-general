@@ -48,13 +48,13 @@ export const CreateBookingBody = Type.Object({
   time: Type.String({ pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' }),
   treatmentId: Type.String({ format: 'uuid' }),
   employeeId: Type.Optional(Type.String({ format: 'uuid' })),
-  firstName: Type.String({ minLength: 1 }),
-  lastName: Type.String({ minLength: 1 }),
-  phone: Type.String({ minLength: 6 }),
-  email: Type.Optional(Nullable(Type.String({ format: 'email' }))),
-  countryCode: Type.Optional(Type.String()),
+  firstName: Type.String({ minLength: 1, maxLength: 80 }),
+  lastName: Type.String({ minLength: 1, maxLength: 80 }),
+  phone: Type.String({ minLength: 6, maxLength: 30 }),
+  email: Type.Optional(Nullable(Type.String({ format: 'email', maxLength: 254 }))),
+  countryCode: Type.Optional(Type.String({ maxLength: 4 })),
   consent: Type.Boolean(),
-  notes: Type.Optional(Nullable(Type.String())),
+  notes: Type.Optional(Nullable(Type.String({ maxLength: 500 }))),
 });
 export const CreateBookingResponse = DataResponse(
   Type.Object({

@@ -100,7 +100,15 @@ export async function occupiedForDay(
   db: TenantDb,
   dayStart: Date,
   dayEnd: Date,
+  excludeAppointmentId: string | null = null,
 ): Promise<OccupiedInterval[]> {
+  const conds = [
+    ne(appointments.attendance, 'absent'),
+    gte(appointments.datetime, dayStart),
+    lt(appointments.datetime, dayEnd),
+  ];
+  // Reprogramación: no contar el propio turno como ocupación.
+  if (excludeAppointmentId) conds.push(ne(appointments.id, excludeAppointmentId));
   return db
     .select({
       start: appointments.datetime,
@@ -109,13 +117,7 @@ export async function occupiedForDay(
       employeeId: appointments.employeeId,
     })
     .from(appointments)
-    .where(
-      and(
-        ne(appointments.attendance, 'absent'),
-        gte(appointments.datetime, dayStart),
-        lt(appointments.datetime, dayEnd),
-      ),
-    );
+    .where(and(...conds));
 }
 
 export function schedulesForWeekday(db: TenantDb, weekday: number, employeeIds: string[]) {
