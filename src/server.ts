@@ -14,6 +14,7 @@ import Fastify, {
 import { config } from './config/index.js';
 import { closeAll } from './db/index.js';
 import { logger } from './lib/logger.js';
+import { storageConfigStatus } from './lib/storage.js';
 import { AppError, sendError } from './lib/errors.js';
 import { tenantPlugin } from './lib/tenant.js';
 import { registerJobs } from './jobs/scheduler.js';
@@ -278,6 +279,9 @@ async function start(): Promise<void> {
   try {
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info({ port: config.port }, 'Servidor escuchando');
+    // Estado del storage de imágenes al arrancar (sin exponer secretos): si falta
+    // alguna S3_*, se ve acá directo en el deploy log.
+    app.log.info({ storage: storageConfigStatus() }, 'Config de storage de imágenes');
     const tasks = registerJobs();
 
     // Shutdown ordenado ante SIGTERM/SIGINT (Railway envía SIGTERM en cada

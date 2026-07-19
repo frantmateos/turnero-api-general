@@ -22,16 +22,38 @@ export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 let cachedClient: S3Client | null = null;
 
+/** Estado de la config de storage: qué variables faltan (para diagnosticar). */
+export function storageConfigStatus(): { configured: boolean; missing: string[] } {
+  const s = config.storage;
+  const checks: [string, unknown][] = [
+    ['S3_ENDPOINT', s.endpoint],
+    ['S3_BUCKET', s.bucket],
+    ['S3_ACCESS_KEY_ID', s.accessKeyId],
+    ['S3_SECRET_ACCESS_KEY', s.secretAccessKey],
+    ['S3_PUBLIC_URL', s.publicUrl],
+  ];
+  const missing = checks.filter(([, v]) => !v).map(([k]) => k);
+  return { configured: missing.length === 0, missing };
+}
+
 /** True si hay credenciales de storage configuradas (Railway Bucket / R2 / S3). */
 export function isStorageConfigured(): boolean {
-  const s = config.storage;
-  return Boolean(s.endpoint && s.bucket && s.accessKeyId && s.secretAccessKey && s.publicUrl);
+  return storageConfigStatus().configured;
+}
+
+function storageNotConfigured(): AppError {
+  const { missing } = storageConfigStatus();
+  return new AppError(
+    503,
+    'STORAGE_NOT_CONFIGURED',
+    `El almacenamiento de imágenes no está configurado (faltan: ${missing.join(', ')})`,
+  );
 }
 
 function getClient(): S3Client {
   const s = config.storage;
   if (!s.endpoint || !s.accessKeyId || !s.secretAccessKey) {
-    throw new AppError(503, 'STORAGE_NOT_CONFIGURED', 'El almacenamiento de imágenes no está configurado');
+    throw storageNotConfigured();
   }
   if (!cachedClient) {
     cachedClient = new S3Client({
@@ -57,7 +79,7 @@ export async function uploadImage(
   keyPrefix: string,
 ): Promise<string> {
   if (!isStorageConfigured()) {
-    throw new AppError(503, 'STORAGE_NOT_CONFIGURED', 'El almacenamiento de imágenes no está configurado');
+    throw storageNotConfigured();
   }
   const ext = ALLOWED_IMAGE_TYPES[contentType];
   if (!ext) {
