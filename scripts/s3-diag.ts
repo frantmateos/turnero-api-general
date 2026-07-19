@@ -4,7 +4,7 @@
 // el entorno donde están las variables (Railway → Console):
 //     pnpm tsx scripts/s3-diag.ts
 // No expone secretos: solo imprime longitudes y el resultado de cada intento.
-import { S3Client, PutObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 
 const endpoint = process.env.S3_ENDPOINT ?? '';
 const bucket = process.env.S3_BUCKET ?? '';
@@ -18,6 +18,12 @@ console.log('S3_BUCKET         =', bucket || '(vacío)');
 console.log('S3_PUBLIC_URL     =', publicUrl || '(vacío)');
 console.log('S3_ACCESS_KEY_ID  =', accessKeyId ? `${accessKeyId.slice(0, 4)}… (len ${accessKeyId.length})` : '(vacío)');
 console.log('S3_SECRET…        =', secretAccessKey ? `(len ${secretAccessKey.length})` : '(vacío)');
+console.log(
+  'espacios en credenciales? key:',
+  accessKeyId !== accessKeyId.trim() ? '⚠️ SÍ' : 'no',
+  '| secret:',
+  secretAccessKey !== secretAccessKey.trim() ? '⚠️ SÍ' : 'no',
+);
 console.log('reloj del contenedor =', new Date().toISOString());
 console.log('');
 
@@ -41,28 +47,32 @@ const COMBOS: Combo[] = [
 ];
 
 async function tryCombo(c: Combo): Promise<void> {
+  // Credenciales SIN espacios (por si el valor trae \n al final).
   const client = new S3Client({
     region: c.region,
     endpoint,
     forcePathStyle: c.forcePathStyle,
-    credentials: { accessKeyId, secretAccessKey },
+    credentials: { accessKeyId: accessKeyId.trim(), secretAccessKey: secretAccessKey.trim() },
     ...(c.noChecksum
       ? { requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED' }
       : {}),
   });
   const key = `diag/test-${Date.now()}.txt`;
   try {
-    // HeadBucket primero (sin body → aísla si el problema es la firma base).
-    await client.send(new HeadBucketCommand({ Bucket: bucket }));
-    // Luego un PUT chico con ContentType (como hace la app).
+    // PUT directo (da un error XML con código exacto, a diferencia de HeadBucket).
     await client.send(
       new PutObjectCommand({ Bucket: bucket, Key: key, Body: 'hello', ContentType: 'text/plain' }),
     );
-    console.log(`✅  ${c.label}  → HEAD + PUT OK  (subió ${key})`);
+    console.log(`✅  ${c.label}  → PUT OK  (subió ${key})`);
   } catch (e) {
-    const err = e as { name?: string; message?: string; $metadata?: { httpStatusCode?: number } };
+    const err = e as {
+      name?: string;
+      Code?: string;
+      message?: string;
+      $metadata?: { httpStatusCode?: number };
+    };
     console.log(
-      `❌  ${c.label}  → ${err.name ?? 'Error'} (${err.$metadata?.httpStatusCode ?? '?'}): ${(err.message ?? '').slice(0, 90)}`,
+      `❌  ${c.label}  → code=${err.Code ?? err.name ?? 'Error'} http=${err.$metadata?.httpStatusCode ?? '?'} :: ${(err.message ?? '').slice(0, 80)}`,
     );
   }
 }
