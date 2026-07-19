@@ -432,40 +432,48 @@ export async function linkAppointmentToPackage(
         'TREATMENT_MISMATCH',
       );
     }
-    if (treatmentRow.sessionsUsed >= treatmentRow.sessionsCount) {
-      throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
-    }
+    // La sesión se descuenta con la asistencia, no al vincular: si el turno aún
+    // no fue (expected/absent) solo se asocia; se consume recién al marcar
+    // presente (updateAttendance). Un turno YA presente sí descuenta al vincular.
+    const willConsume = appointment.attendance === 'present';
+    const alerts: string[] = [];
+    let pkgCompleted = false;
 
-    // If re-linking from a previous package, release the old session first
-    if (appointment.packageId && appointment.packageTreatmentId) {
-      const oldTreatmentRow = await repo.findTreatmentRowById(tx, appointment.packageTreatmentId);
-      if (oldTreatmentRow) {
-        await repo.releaseSession(tx, appointment.packageId, oldTreatmentRow.treatmentId);
+    if (willConsume) {
+      if (treatmentRow.sessionsUsed >= treatmentRow.sessionsCount) {
+        throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
+      }
+      // Re-vincular desde otro paquete: devolver la sesión del anterior (que se
+      // había consumido porque el turno está presente).
+      if (appointment.packageId && appointment.packageTreatmentId) {
+        const oldTreatmentRow = await repo.findTreatmentRowById(tx, appointment.packageTreatmentId);
+        if (oldTreatmentRow) {
+          await repo.releaseSession(tx, appointment.packageId, oldTreatmentRow.treatmentId);
+        }
+      }
+
+      const updatedPkg = await repo.consumeSession(tx, packageId, treatmentRow.treatmentId);
+      if (!updatedPkg) {
+        // Carrera: otro request consumió la última sesión entre la validación y
+        // el consume. El rollback devuelve también la sesión liberada arriba.
+        throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
+      }
+
+      const sessionsRemaining = treatmentRow.sessionsCount - treatmentRow.sessionsUsed - 1;
+      pkgCompleted = !updatedPkg.active;
+      if (pkgCompleted) {
+        alerts.push('¡Paquete completado! Se usaron todas las sesiones.');
+      } else if (sessionsRemaining === 0) {
+        alerts.push(`Última sesión de ${await repo.getTreatmentName(tx, treatmentRow.treatmentId) ?? 'tratamiento'} del paquete`);
+      } else if (sessionsRemaining === 1) {
+        alerts.push(`Próxima sesión será la última de ${await repo.getTreatmentName(tx, treatmentRow.treatmentId) ?? 'tratamiento'}`);
       }
     }
 
-    const updatedPkg = await repo.consumeSession(tx, packageId, treatmentRow.treatmentId);
-    if (!updatedPkg) {
-      // Carrera: otro request consumió la última sesión entre la validación y
-      // el consume. El rollback devuelve también la sesión liberada arriba.
-      throw Errors.conflict('Este tratamiento no tiene sesiones disponibles en el paquete', 'PACKAGE_TREATMENT_EXHAUSTED');
-    }
     await tx
       .update(appointments)
       .set({ packageId, packageTreatmentId })
       .where(eq(appointments.id, appointmentId));
-
-    const sessionsRemaining = treatmentRow.sessionsCount - treatmentRow.sessionsUsed - 1;
-    const alerts: string[] = [];
-    const pkgCompleted = !updatedPkg.active;
-
-    if (pkgCompleted) {
-      alerts.push('¡Paquete completado! Se usaron todas las sesiones.');
-    } else if (sessionsRemaining === 0) {
-      alerts.push(`Última sesión de ${await repo.getTreatmentName(tx, treatmentRow.treatmentId) ?? 'tratamiento'} del paquete`);
-    } else if (sessionsRemaining === 1) {
-      alerts.push(`Próxima sesión será la última de ${await repo.getTreatmentName(tx, treatmentRow.treatmentId) ?? 'tratamiento'}`);
-    }
 
     return { alerts, packageCompleted: pkgCompleted };
   });
@@ -481,7 +489,9 @@ export async function unlinkAppointmentFromPackage(db: TenantDb, appointmentId: 
     if (!appointment) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
     if (!appointment.packageId) return;
 
-    if (appointment.packageTreatmentId) {
+    // Solo devolvemos la sesión si estaba consumida (turno presente). Un turno
+    // futuro asociado no consumió nada, así que desvincular solo lo desasocia.
+    if (appointment.attendance === 'present' && appointment.packageTreatmentId) {
       const treatmentRow = await repo.findTreatmentRowById(tx, appointment.packageTreatmentId);
       if (treatmentRow) {
         await repo.releaseSession(tx, appointment.packageId, treatmentRow.treatmentId);

@@ -10,6 +10,8 @@ export const Client = Type.Object({
   email: Nullable(Type.String()),
   birthDate: Nullable(Type.String()),
   notes: Nullable(Type.String()),
+  blockedFromBooking: Type.Boolean(),
+  noShowCount: Type.Integer(),
   createdAt: IsoDateTime,
 });
 
@@ -56,6 +58,7 @@ export const CreateClientBody = Type.Object({
   email: Type.Optional(Nullable(Type.String({ format: 'email' }))),
   birthDate: Type.Optional(Nullable(Type.String({ format: 'date' }))),
   notes: Type.Optional(Nullable(Type.String())),
+  blockedFromBooking: Type.Optional(Type.Boolean()),
 });
 
 export const UpdateClientBody = Type.Partial(CreateClientBody);

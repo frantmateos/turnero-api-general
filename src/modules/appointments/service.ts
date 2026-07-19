@@ -193,6 +193,20 @@ export async function updateAttendance(
       await releasePackage(tx, existing.packageId, existing.treatmentId);
     }
 
+    // Contador de ausencias del paciente → auto-bloqueo del booking online. Solo
+    // ausencias reales (turno no rechazado). Las cancelaciones van por otro camino.
+    if (existing.clientId && existing.bookingStatus !== 'rejected') {
+      if (attendance === 'absent' && existing.attendance !== 'absent') {
+        const count = await repo.adjustClientNoShow(tx, existing.clientId, 1);
+        const threshold = await repo.settingInt(tx, 'booking_autoblock_noshows', 0);
+        if (threshold > 0 && count >= threshold) {
+          await repo.blockClientFromBooking(tx, existing.clientId);
+        }
+      } else if (attendance === 'present' && existing.attendance === 'absent') {
+        await repo.adjustClientNoShow(tx, existing.clientId, -1);
+      }
+    }
+
     await repo.setAttendance(tx, id, attendance);
   });
   return getByIdFull(db, id);

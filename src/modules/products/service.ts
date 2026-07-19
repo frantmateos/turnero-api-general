@@ -1,6 +1,7 @@
 import type { Static } from '@sinclair/typebox';
 import { Errors } from '../../lib/errors.js';
 import { toMoney } from '../../lib/money.js';
+import { uploadImage } from '../../lib/storage.js';
 import type { TenantDb } from '../../db/index.js';
 import type { Product } from '../../db/tenant/schema.js';
 import * as repo from './repository.js';
@@ -43,4 +44,19 @@ export async function remove(db: TenantDb, id: string): Promise<ProductOut> {
   const row = await repo.softDelete(db, id);
   if (!row) throw Errors.notFound('Producto no encontrado', 'PRODUCT_NOT_FOUND');
   return withFlag(row);
+}
+
+// Sube la imagen de vitrina del producto al object storage y persiste su URL.
+export async function uploadProductImage(
+  db: TenantDb,
+  tenantId: string,
+  id: string,
+  buffer: Buffer,
+  contentType: string,
+): Promise<{ url: string }> {
+  const existing = await repo.findById(db, id);
+  if (!existing) throw Errors.notFound('Producto no encontrado', 'PRODUCT_NOT_FOUND');
+  const url = await uploadImage(buffer, contentType, `products/${tenantId}`);
+  await repo.update(db, id, { imageUrl: url });
+  return { url };
 }

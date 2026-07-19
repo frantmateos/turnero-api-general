@@ -18,6 +18,9 @@ export default defineConfig({
       WHATSAPP_PHONE_NUMBER_ID: '',
       WHATSAPP_APP_SECRET: '',
       WHATSAPP_WEBHOOK_VERIFY_TOKEN: 'test-verify-token',
+      // Sin Resend los tests no envían emails reales (el OTP de reserva se
+      // valida vía devCode que el endpoint devuelve fuera de producción).
+      RESEND_API_KEY: '',
     },
   },
 });

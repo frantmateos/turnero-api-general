@@ -7,6 +7,7 @@ import {
   numeric,
   pgTable,
   text,
+  time,
   timestamp,
   unique,
   uniqueIndex,
@@ -37,6 +38,9 @@ export const treatments = pgTable('treatments', {
   durationMinutes: integer('duration_minutes').default(60).notNull(),
   price: numeric('price', { precision: 10, scale: 2 }).notNull(),
   active: boolean('active').default(true).notNull(),
+  // Máximo de turnos de ESTE servicio en paralelo (ej.: 2 equipos de láser → 2).
+  // NULL = sin límite propio (solo acotado por las camillas).
+  maxConcurrent: integer('max_concurrent'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -48,6 +52,10 @@ export const clients = pgTable('clients', {
   email: text('email'),
   birthDate: date('birth_date'),
   notes: text('notes'),
+  // Bloqueo del booking online (anti no-show). No afecta la carga por el staff.
+  blockedFromBooking: boolean('blocked_from_booking').default(false).notNull(),
+  // Ausencias acumuladas (staff marca 'absent'); alimenta el auto-bloqueo.
+  noShowCount: integer('no_show_count').default(0).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   deletedAt: timestamp('deleted_at'),
 });
@@ -136,6 +144,9 @@ export const appointments = pgTable('appointments', {
   packageId: uuid('package_id').references(() => packages.id), // nullable
   packageTreatmentId: uuid('package_treatment_id').references(() => packageTreatments.id), // nullable
   room: integer('room').notNull(), // 1 to N
+  // Cupo del servicio (1..treatments.max_concurrent) que ocupa este turno. NULL
+  // si el servicio no tiene límite. Ver migración 0019 (appts_no_service_overlap).
+  serviceUnitIndex: integer('service_unit_index'),
   datetime: timestamp('datetime', { withTimezone: true }).notNull(),
   durationMinutes: integer('duration_minutes').notNull(),
   // Two independent dimensions:
@@ -146,6 +157,14 @@ export const appointments = pgTable('appointments', {
   amountPaid: numeric('amount_paid', { precision: 10, scale: 2 }).default('0').notNull(),
   price: numeric('price', { precision: 10, scale: 2 }),
   notes: text('notes'),
+  // Origen del turno: staff (cargado en el sistema) | self_booking (auto-reserva).
+  source: text('source').$type<'staff' | 'self_booking'>().default('staff').notNull(),
+  // Flujo de aprobación de la auto-reserva. Los turnos del staff son 'approved'.
+  // Los auto-reservados nacen 'pending' hasta que el staff los aprueba/rechaza.
+  bookingStatus: text('booking_status')
+    .$type<'pending' | 'approved' | 'rejected'>()
+    .default('approved')
+    .notNull(),
   // Cuándo se envió el recordatorio por email (NULL = no enviado). Idempotencia.
   reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true }),
   // Respuesta del paciente al recordatorio de WhatsApp, denormalizada acá para
@@ -223,6 +242,10 @@ export const products = pgTable('products', {
   // decrement stock, and low-stock alerts are suppressed.
   trackStock: boolean('track_stock').default(true).notNull(),
   active: boolean('active').default(true).notNull(),
+  // Vitrina pública (página de reservas): descripción, imagen y visibilidad.
+  description: text('description'),
+  imageUrl: text('image_url'),
+  showInCatalog: boolean('show_in_catalog').default(false).notNull(),
 });
 
 export const productSales = pgTable('product_sales', {
@@ -257,6 +280,39 @@ export const settings = pgTable('settings', {
   description: text('description'),
 });
 
+// ── Contenido de la página pública (equipo / galería / reseñas) ───────────────
+// Ver migración 0022_public_page_content.sql.
+export const teamMembers = pgTable('team_members', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  role: text('role'), // especialidad / matrícula
+  bio: text('bio'),
+  photoUrl: text('photo_url'),
+  active: boolean('active').default(true).notNull(),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
+export const galleryImages = pgTable('gallery_images', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  imageUrl: text('image_url').notNull(),
+  caption: text('caption'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
+export const testimonials = pgTable('testimonials', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  authorName: text('author_name').notNull(),
+  text: text('text').notNull(),
+  photoUrl: text('photo_url'),
+  rating: integer('rating'), // 1-5, nullable; preparado para sync futuro
+  source: text('source').default('manual').notNull(),
+  active: boolean('active').default(true).notNull(),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
 export const cashRegisters = pgTable('cash_registers', {
   id: uuid('id').primaryKey().defaultRandom(),
   date: date('date').unique().notNull(),
@@ -282,6 +338,124 @@ export const cashExpenses = pgTable('cash_expenses', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+// ── Auto-reserva (self-booking) ──────────────────────────────────────────────
+
+// Whitelist de camillas por servicio (motor unificado). Vacío = todas.
+export const treatmentRooms = pgTable(
+  'treatment_rooms',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    treatmentId: uuid('treatment_id')
+      .references(() => treatments.id, { onDelete: 'cascade' })
+      .notNull(),
+    room: integer('room').notNull(),
+  },
+  (t) => [
+    unique('treatment_rooms_unique').on(t.treatmentId, t.room),
+    index('idx_treatment_rooms_treatment').on(t.treatmentId),
+  ],
+);
+
+// Horario semanal de atención de la clínica (para la disponibilidad online).
+export const clinicHours = pgTable(
+  'clinic_hours',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    weekday: integer('weekday').notNull(), // 0=domingo..6=sábado
+    startTime: time('start_time').notNull(),
+    endTime: time('end_time').notNull(),
+  },
+  (t) => [index('idx_clinic_hours_weekday').on(t.weekday)],
+);
+
+// Horario semanal recurrente por empleada (modo professional). Varias filas por
+// (empleada, weekday) permiten turnos partidos.
+export const employeeSchedules = pgTable(
+  'employee_schedules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    employeeId: uuid('employee_id')
+      .references(() => employees.id, { onDelete: 'cascade' })
+      .notNull(),
+    weekday: integer('weekday').notNull(), // 0=domingo .. 6=sábado (JS getDay)
+    startTime: time('start_time').notNull(),
+    endTime: time('end_time').notNull(),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('idx_employee_schedules_employee').on(t.employeeId)],
+);
+
+// Excepciones por profesional: vacaciones/francos (rango inclusivo de fechas).
+export const employeeTimeOff = pgTable(
+  'employee_time_off',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    employeeId: uuid('employee_id')
+      .references(() => employees.id, { onDelete: 'cascade' })
+      .notNull(),
+    startDate: date('start_date').notNull(),
+    endDate: date('end_date').notNull(),
+    reason: text('reason'),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('idx_employee_time_off_employee').on(t.employeeId)],
+);
+
+// Elegibilidad: qué tratamientos hace cada empleada (modo professional).
+export const employeeTreatments = pgTable(
+  'employee_treatments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    employeeId: uuid('employee_id')
+      .references(() => employees.id, { onDelete: 'cascade' })
+      .notNull(),
+    treatmentId: uuid('treatment_id')
+      .references(() => treatments.id, { onDelete: 'cascade' })
+      .notNull(),
+  },
+  (t) => [
+    unique('employee_treatments_unique').on(t.employeeId, t.treatmentId),
+    index('idx_employee_treatments_treatment').on(t.treatmentId),
+  ],
+);
+
+// Feriados / cierres de clínica (aplica a ambos modos de capacidad).
+export const clinicClosedDates = pgTable('clinic_closed_dates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  date: date('date').unique().notNull(),
+  reason: text('reason'),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
+// Token opaco (hash-only) de autogestión: cancelar/reprogramar sin login.
+export const bookingManageTokens = pgTable(
+  'booking_manage_tokens',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appointmentId: uuid('appointment_id')
+      .references(() => appointments.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').unique().notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('idx_booking_manage_tokens_appointment').on(t.appointmentId)],
+);
+
+// Registro de consentimiento (Ley 25.326 — dato sensible de salud).
+export const bookingConsents = pgTable('booking_consents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  appointmentId: uuid('appointment_id').references(() => appointments.id, {
+    onDelete: 'set null',
+  }),
+  clientId: uuid('client_id').references(() => clients.id, { onDelete: 'set null' }),
+  consentVersion: text('consent_version').notNull(),
+  consentText: text('consent_text').notNull(),
+  ip: text('ip'),
+  userAgent: text('user_agent'),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
 export type Employee = typeof employees.$inferSelect;
 export type Treatment = typeof treatments.$inferSelect;
 export type Client = typeof clients.$inferSelect;
@@ -298,4 +472,15 @@ export type SalePayment = typeof salePayments.$inferSelect;
 export type CashRegister = typeof cashRegisters.$inferSelect;
 export type CashExpense = typeof cashExpenses.$inferSelect;
 export type Setting = typeof settings.$inferSelect;
+export type TeamMember = typeof teamMembers.$inferSelect;
+export type GalleryImage = typeof galleryImages.$inferSelect;
+export type Testimonial = typeof testimonials.$inferSelect;
 export type ReminderMessage = typeof reminderMessages.$inferSelect;
+export type EmployeeSchedule = typeof employeeSchedules.$inferSelect;
+export type EmployeeTimeOff = typeof employeeTimeOff.$inferSelect;
+export type EmployeeTreatment = typeof employeeTreatments.$inferSelect;
+export type ClinicClosedDate = typeof clinicClosedDates.$inferSelect;
+export type BookingManageToken = typeof bookingManageTokens.$inferSelect;
+export type BookingConsent = typeof bookingConsents.$inferSelect;
+export type TreatmentRoom = typeof treatmentRooms.$inferSelect;
+export type ClinicHours = typeof clinicHours.$inferSelect;

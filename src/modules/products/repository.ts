@@ -8,6 +8,15 @@ export function listActive(db: TenantDb): Promise<Product[]> {
   return db.select().from(products).where(eq(products.active, true)).orderBy(products.name);
 }
 
+// Vitrina pública: activos y marcados para la página de reservas.
+export function listCatalog(db: TenantDb): Promise<Product[]> {
+  return db
+    .select()
+    .from(products)
+    .where(and(eq(products.active, true), eq(products.showInCatalog, true)))
+    .orderBy(products.name);
+}
+
 export async function findById(db: TenantDb, id: string): Promise<Product | undefined> {
   const [row] = await db.select().from(products).where(eq(products.id, id)).limit(1);
   return row;
