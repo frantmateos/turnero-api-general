@@ -63,7 +63,7 @@ const TEMPLATE_DEFS = [
       {
         type: 'BODY',
         text:
-          'Hola {{1}},\n\nLe recordamos su turno de {{2}} el día {{3}} a las {{4}} hs en {{5}}.\n\nLe informamos que las cancelaciones solo se aceptan hasta las {{6}} hs del día anterior al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.\n\nAnte cualquier consulta, puede comunicarse al {{7}}. ¡Muchas gracias!',
+          'Hola {{1}},\n\nLe recordamos su turno de {{2}} el día {{3}} a las {{4}} hs en {{5}}.\n\nLe informamos que las cancelaciones solo se aceptan hasta {{6}} hs previas al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.\n\nAnte cualquier consulta, puede comunicarse al {{7}}. ¡Muchas gracias!',
         example: {
           body_text: [
             ['María', 'Limpieza facial', 'lunes 7 de julio', '15:30', 'Estética Bella', '20', '+54 351 123-4567'],

@@ -66,7 +66,7 @@ export const REMINDER_TEMPLATES: Record<string, ReminderTemplate> = {
     metaName: 'reminder_cancelacion_v2',
     language: 'es_AR',
     preview:
-      'Hola {cliente},\n\nLe recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}.\n\nLe informamos que las cancelaciones solo se aceptan hasta las {cancelacion} hs del día anterior al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.\n\nAnte cualquier consulta, puede comunicarse al {telefono}. ¡Muchas gracias!',
+      'Hola {cliente},\n\nLe recordamos su turno de {servicio} el día {fecha} a las {hora} hs en {clinica}.\n\nLe informamos que las cancelaciones solo se aceptan hasta {cancelacion} hs previas al turno; pasado ese horario, la sesión se considerará realizada y deberá ser abonada. Agradecemos su comprensión.\n\nAnte cualquier consulta, puede comunicarse al {telefono}. ¡Muchas gracias!',
     buttons: { yes: 'Sí, asistiré', no: 'No podré asistir' },
     requiresCancellationCutoff: true,
     requiresContactPhone: true,
