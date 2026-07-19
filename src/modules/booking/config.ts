@@ -8,6 +8,11 @@ import { settings } from '../../db/tenant/schema.js';
 // (schedule_start/end, boxes_count) y agrega las propias del booking.
 
 export type ApprovalMode = 'manual' | 'new_clients_only' | 'instant';
+export type FontPair = 'classic' | 'editorial' | 'modern' | 'warm';
+export type LayoutPreset = 'clinico' | 'editorial' | 'bold';
+
+export const FONT_PAIRS: readonly FontPair[] = ['classic', 'editorial', 'modern', 'warm'];
+export const LAYOUT_PRESETS: readonly LayoutPreset[] = ['clinico', 'editorial', 'bold'];
 
 export interface BookingConfig {
   enabled: boolean;
@@ -33,6 +38,18 @@ export interface BookingConfig {
   welcomeText: string;
   instagram: string;
   contactPhone: string;
+  // Branding de la página pública. logoUrl/coverUrl apuntan al object storage
+  // (se setean vía el endpoint de upload, no editables como texto libre).
+  logoUrl: string;
+  coverUrl: string;
+  primaryColor: string; // hex, ej '#7c3aed'
+  secondaryColor: string; // hex, acento secundario del preset
+  fontPair: FontPair; // par tipográfico curado
+  layoutPreset: LayoutPreset; // preset visual de la página
+  tagline: string; // subtítulo editable ("Reservá tu turno online")
+  aboutText: string; // "Sobre nosotros" (2-4 líneas)
+  faq: { q: string; a: string }[]; // preguntas frecuentes editables
+  theme: 'light' | 'dark';
   // Email al que avisar de solicitudes nuevas (vacío = owners del tenant).
   notifyEmail: string;
   // Etiquetas de camilla: { "2": "Sala láser" }.
@@ -65,6 +82,16 @@ export const BOOKING_SETTING_KEYS = [
   'booking_welcome_text',
   'booking_instagram',
   'booking_contact_phone',
+  'booking_logo_url',
+  'booking_cover_url',
+  'booking_primary_color',
+  'booking_secondary_color',
+  'booking_font_pair',
+  'booking_layout_preset',
+  'booking_tagline',
+  'booking_about_text',
+  'booking_faq',
+  'booking_theme',
   'booking_notify_email',
   'booking_room_labels',
   'schedule_start',
@@ -92,6 +119,16 @@ export const BOOKING_CONFIG_DEFAULTS: BookingConfig = {
   welcomeText: '',
   instagram: '',
   contactPhone: '',
+  logoUrl: '',
+  coverUrl: '',
+  primaryColor: '#5B6B54',
+  secondaryColor: '#ECEAE0',
+  fontPair: 'classic',
+  layoutPreset: 'clinico',
+  tagline: 'Reservá tu turno online',
+  aboutText: '',
+  faq: [],
+  theme: 'light',
   notifyEmail: '',
   roomLabels: {},
   scheduleStart: '09:00',
@@ -137,6 +174,43 @@ function parseApprovalMode(value: string | undefined): ApprovalMode {
   return 'manual';
 }
 
+function parseTheme(value: string | undefined): 'light' | 'dark' {
+  return value === 'dark' ? 'dark' : 'light';
+}
+
+function parseFontPair(value: string | undefined): FontPair {
+  return FONT_PAIRS.includes(value as FontPair) ? (value as FontPair) : 'classic';
+}
+
+function parseLayoutPreset(value: string | undefined): LayoutPreset {
+  return LAYOUT_PRESETS.includes(value as LayoutPreset) ? (value as LayoutPreset) : 'clinico';
+}
+
+// FAQ = JSON `[{q,a}]`. Ignora entradas mal formadas o valor corrupto.
+function parseFaq(value: string | undefined): { q: string; a: string }[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (e): e is { q: string; a: string } =>
+          !!e && typeof e === 'object' && typeof (e as { q: unknown }).q === 'string' &&
+          typeof (e as { a: unknown }).a === 'string',
+      )
+      .map((e) => ({ q: e.q, a: e.a }));
+  } catch {
+    return [];
+  }
+}
+
+// Solo aceptamos hex #RGB o #RRGGBB; cualquier otra cosa cae al default (evita
+// inyectar valores arbitrarios en el style de la página pública).
+function parseHexColor(value: string | undefined, fallback: string): string {
+  if (value && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value)) return value;
+  return fallback;
+}
+
 // Lee y parsea la config de reserva del tenant (aplica defaults por clave).
 export async function readBookingConfig(db: TenantDb): Promise<BookingConfig> {
   const rows = await db
@@ -178,6 +252,16 @@ export async function readBookingConfig(db: TenantDb): Promise<BookingConfig> {
     welcomeText: map['booking_welcome_text'] ?? d.welcomeText,
     instagram: map['booking_instagram'] ?? d.instagram,
     contactPhone: map['booking_contact_phone'] ?? d.contactPhone,
+    logoUrl: map['booking_logo_url'] ?? d.logoUrl,
+    coverUrl: map['booking_cover_url'] ?? d.coverUrl,
+    primaryColor: parseHexColor(map['booking_primary_color'], d.primaryColor),
+    secondaryColor: parseHexColor(map['booking_secondary_color'], d.secondaryColor),
+    fontPair: parseFontPair(map['booking_font_pair']),
+    layoutPreset: parseLayoutPreset(map['booking_layout_preset']),
+    tagline: map['booking_tagline'] ?? d.tagline,
+    aboutText: map['booking_about_text'] ?? d.aboutText,
+    faq: parseFaq(map['booking_faq']),
+    theme: parseTheme(map['booking_theme']),
     notifyEmail: map['booking_notify_email'] ?? d.notifyEmail,
     roomLabels: parseRoomLabels(map['booking_room_labels']),
     scheduleStart: map['schedule_start'] || d.scheduleStart,

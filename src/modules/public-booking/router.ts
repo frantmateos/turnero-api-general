@@ -12,6 +12,10 @@ import {
   ErrorResponse,
   ManageParam,
   ManageResponse,
+  PublicGalleryResponse,
+  PublicProductsResponse,
+  PublicTeamResponse,
+  PublicTestimonialsResponse,
   RescheduleBody,
   SlugParam,
 } from './schema.js';
@@ -30,6 +34,42 @@ export async function publicBookingRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       const { db, cfg } = await service.loadContext(req.params.slug);
       return { data: await service.getClinic(db, cfg) };
+    },
+  );
+
+  r.get(
+    '/public/:slug/products',
+    { config: rl(60), schema: { params: SlugParam, response: { 200: PublicProductsResponse, 404: ErrorResponse } } },
+    async (req) => {
+      const { db } = await service.loadContext(req.params.slug);
+      return { data: await service.listProducts(db) };
+    },
+  );
+
+  r.get(
+    '/public/:slug/team',
+    { config: rl(60), schema: { params: SlugParam, response: { 200: PublicTeamResponse, 404: ErrorResponse } } },
+    async (req) => {
+      const { db } = await service.loadContext(req.params.slug);
+      return { data: await service.listTeam(db) };
+    },
+  );
+
+  r.get(
+    '/public/:slug/gallery',
+    { config: rl(60), schema: { params: SlugParam, response: { 200: PublicGalleryResponse, 404: ErrorResponse } } },
+    async (req) => {
+      const { db } = await service.loadContext(req.params.slug);
+      return { data: await service.listGallery(db) };
+    },
+  );
+
+  r.get(
+    '/public/:slug/testimonials',
+    { config: rl(60), schema: { params: SlugParam, response: { 200: PublicTestimonialsResponse, 404: ErrorResponse } } },
+    async (req) => {
+      const { db } = await service.loadContext(req.params.slug);
+      return { data: await service.listTestimonials(db) };
     },
   );
 

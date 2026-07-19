@@ -14,6 +14,10 @@ import { Errors } from '../../lib/errors.js';
 import { normalizePhoneForWhatsApp } from '../../lib/phone.js';
 import { lookupTenantByBookingSlug } from '../../lib/tenant.js';
 import { readBookingConfig, type BookingConfig } from '../booking/config.js';
+import * as productsRepo from '../products/repository.js';
+import * as teamRepo from '../team-members/repository.js';
+import * as galleryRepo from '../gallery/repository.js';
+import * as testimonialsRepo from '../testimonials/repository.js';
 import {
   computeSlots,
   resolveAssignment,
@@ -64,9 +68,10 @@ function treatmentAllowed(cfg: BookingConfig, treatmentId: string): boolean {
 }
 
 export async function getClinic(db: TenantDb, cfg: BookingConfig) {
-  const [clinicName, treatments] = await Promise.all([
+  const [clinicName, treatments, hoursRows] = await Promise.all([
     repo.getSettingValue(db, 'clinic_name'),
     repo.listBookableTreatments(db, cfg.allowedTreatments),
+    repo.getClinicHours(db),
   ]);
   return {
     clinicName: clinicName || 'Consultorio',
@@ -76,8 +81,67 @@ export async function getClinic(db: TenantDb, cfg: BookingConfig) {
     welcomeText: cfg.welcomeText,
     instagram: cfg.instagram,
     contactPhone: cfg.contactPhone,
+    logoUrl: cfg.logoUrl,
+    coverUrl: cfg.coverUrl,
+    primaryColor: cfg.primaryColor,
+    secondaryColor: cfg.secondaryColor,
+    fontPair: cfg.fontPair,
+    layoutPreset: cfg.layoutPreset,
+    tagline: cfg.tagline,
+    aboutText: cfg.aboutText,
+    faq: cfg.faq,
+    theme: cfg.theme,
+    // Horarios de atención (HH:MM) para la sección "Ubicación y horarios".
+    hours: hoursRows.map((h) => ({
+      weekday: h.weekday,
+      startTime: h.startTime.slice(0, 5),
+      endTime: h.endTime.slice(0, 5),
+    })),
     treatments: cfg.showPrices ? treatments : treatments.map((t) => ({ ...t, price: '' })),
   };
+}
+
+// Catálogo público de productos: los del inventario marcados como visibles en la
+// vitrina (activos + show_in_catalog). Vitrina de la página de reservas.
+export async function listProducts(db: TenantDb) {
+  const rows = await productsRepo.listCatalog(db);
+  return rows.map((p) => ({
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    price: p.price,
+    imageUrl: p.imageUrl,
+  }));
+}
+
+// Equipo público: miembros activos ordenados. Vitrina de la página.
+export async function listTeam(db: TenantDb) {
+  const rows = await teamRepo.listActive(db);
+  return rows.map((m) => ({
+    id: m.id,
+    name: m.name,
+    role: m.role,
+    bio: m.bio,
+    photoUrl: m.photoUrl,
+  }));
+}
+
+// Galería pública: todas las imágenes ordenadas.
+export async function listGallery(db: TenantDb) {
+  const rows = await galleryRepo.listAll(db);
+  return rows.map((g) => ({ id: g.id, imageUrl: g.imageUrl, caption: g.caption }));
+}
+
+// Reseñas públicas: activas, ordenadas.
+export async function listTestimonials(db: TenantDb) {
+  const rows = await testimonialsRepo.listActive(db);
+  return rows.map((t) => ({
+    id: t.id,
+    authorName: t.authorName,
+    text: t.text,
+    photoUrl: t.photoUrl,
+    rating: t.rating,
+  }));
 }
 
 // Empleadas elegibles para el tratamiento (solo si se asignan operadores, para el
@@ -113,6 +177,7 @@ async function buildInput(
   date: string,
   treatmentId: string,
   durationMinutes: number,
+  maxConcurrent: number | null,
   employeeFilter: string | null,
   now: Date,
   // Al reprogramar, se excluye el propio turno de la ocupación: si no, su slot
@@ -134,6 +199,8 @@ async function buildInput(
     now,
     dayWindows: clinicWindowsForDate(cfg, allHours, date),
     allowedRooms: allowed.length > 0 ? allowed : null,
+    treatmentId,
+    maxConcurrent,
     eligibleEmployeeIds: [],
     schedulesByEmployee: new Map<string, ScheduleWindow[]>(),
     employeesOff: new Set<string>(),
@@ -195,6 +262,7 @@ export async function getAvailability(
     params.date,
     params.treatmentId,
     treatment.durationMinutes,
+    treatment.maxConcurrent,
     params.employeeId ?? null,
     now,
   );
@@ -244,6 +312,7 @@ export async function createBooking(
     params.date,
     params.treatmentId,
     treatment.durationMinutes,
+    treatment.maxConcurrent,
     params.employeeId ?? null,
     now,
   );
@@ -284,6 +353,7 @@ export async function createBooking(
         treatmentId: params.treatmentId,
         employeeId: assignment.employeeId,
         room: assignment.room!,
+        serviceUnitIndex: assignment.serviceUnitIndex,
         datetime,
         durationMinutes: treatment.durationMinutes,
         price: treatment.price,
@@ -470,6 +540,7 @@ export async function getRescheduleSlots(
     date,
     appt.treatmentId,
     appt.durationMinutes,
+    appt.maxConcurrent,
     null,
     now,
     appt.appointmentId,
@@ -507,6 +578,7 @@ export async function rescheduleBooking(
     params.date,
     appt.treatmentId,
     appt.durationMinutes,
+    appt.maxConcurrent,
     null,
     now,
     appt.appointmentId,
@@ -522,6 +594,7 @@ export async function rescheduleBooking(
       datetime: newDatetime,
       room: assignment.room,
       employeeId: assignment.employeeId,
+      serviceUnitIndex: assignment.serviceUnitIndex,
     });
   } catch (err) {
     if (isExclusionViolation(err)) {

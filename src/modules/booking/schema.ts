@@ -13,6 +13,21 @@ const AllowedTreatments = Type.Union([
   Type.Array(Type.String({ format: 'uuid' })),
 ]);
 const RoomLabels = Type.Record(Type.String(), Type.String());
+const FontPair = Type.Union([
+  Type.Literal('classic'),
+  Type.Literal('editorial'),
+  Type.Literal('modern'),
+  Type.Literal('warm'),
+]);
+const LayoutPreset = Type.Union([
+  Type.Literal('clinico'),
+  Type.Literal('editorial'),
+  Type.Literal('bold'),
+]);
+const HexColor = Type.String({ pattern: '^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$' });
+const FaqList = Type.Array(
+  Type.Object({ q: Type.String({ maxLength: 200 }), a: Type.String({ maxLength: 1000 }) }),
+);
 
 export const BookingConfigSchema = Type.Object({
   enabled: Type.Boolean(),
@@ -34,6 +49,16 @@ export const BookingConfigSchema = Type.Object({
   welcomeText: Type.String(),
   instagram: Type.String(),
   contactPhone: Type.String(),
+  logoUrl: Type.String(),
+  coverUrl: Type.String(),
+  primaryColor: Type.String(),
+  secondaryColor: Type.String(),
+  fontPair: FontPair,
+  layoutPreset: LayoutPreset,
+  tagline: Type.String(),
+  aboutText: Type.String(),
+  faq: FaqList,
+  theme: Type.Union([Type.Literal('light'), Type.Literal('dark')]),
   notifyEmail: Type.String(),
   roomLabels: RoomLabels,
   scheduleStart: Type.String(),
@@ -69,6 +94,18 @@ export const UpdateBookingConfigBody = Type.Partial(
     welcomeText: Type.String(),
     instagram: Type.String(),
     contactPhone: Type.String(),
+    // logoUrl/coverUrl se setean vía el endpoint de upload; acá solo se permite
+    // vaciarlos (mandar '') para quitar la imagen.
+    logoUrl: Type.String({ maxLength: 500 }),
+    coverUrl: Type.String({ maxLength: 500 }),
+    primaryColor: HexColor,
+    secondaryColor: HexColor,
+    fontPair: FontPair,
+    layoutPreset: LayoutPreset,
+    tagline: Type.String({ maxLength: 80 }),
+    aboutText: Type.String({ maxLength: 600 }),
+    faq: FaqList,
+    theme: Type.Union([Type.Literal('light'), Type.Literal('dark')]),
     notifyEmail: Type.String(),
     roomLabels: RoomLabels,
     bookingSlug: Type.String({ minLength: 3, maxLength: 40 }),
@@ -94,6 +131,14 @@ export const TreatmentOperatorsResponse = DataResponse(
 );
 export const PutTreatmentOperatorsBody = Type.Object({
   employeeIds: Type.Array(Type.String({ format: 'uuid' })),
+});
+
+// Tope de turnos en paralelo por servicio. null = sin límite propio.
+export const TreatmentCapacityResponse = DataResponse(
+  Type.Object({ maxConcurrent: Nullable(Type.Integer({ minimum: 1 })) }),
+);
+export const PutTreatmentCapacityBody = Type.Object({
+  maxConcurrent: Nullable(Type.Integer({ minimum: 1 })),
 });
 
 // ── Solicitudes de auto-reserva ──────────────────────────────────────────────

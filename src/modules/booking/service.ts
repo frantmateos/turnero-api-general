@@ -8,6 +8,7 @@ import { sendBookingApprovedEmail, sendBookingRejectedEmail } from '../../lib/em
 import { Errors } from '../../lib/errors.js';
 import { invalidateBookingSlugCache, invalidateTenantCache } from '../../lib/tenant.js';
 import { slugify } from '../../lib/tenant-provisioning.js';
+import { uploadImage } from '../../lib/storage.js';
 import { upsert as upsertSetting } from '../settings/repository.js';
 import { readBookingConfig, type BookingConfig } from './config.js';
 import * as repo from './repository.js';
@@ -62,6 +63,16 @@ function settingUpdatesFromBody(
   if (body.welcomeText !== undefined) push('booking_welcome_text', body.welcomeText);
   if (body.instagram !== undefined) push('booking_instagram', body.instagram);
   if (body.contactPhone !== undefined) push('booking_contact_phone', body.contactPhone);
+  if (body.logoUrl !== undefined) push('booking_logo_url', body.logoUrl);
+  if (body.coverUrl !== undefined) push('booking_cover_url', body.coverUrl);
+  if (body.primaryColor !== undefined) push('booking_primary_color', body.primaryColor);
+  if (body.secondaryColor !== undefined) push('booking_secondary_color', body.secondaryColor);
+  if (body.fontPair !== undefined) push('booking_font_pair', body.fontPair);
+  if (body.layoutPreset !== undefined) push('booking_layout_preset', body.layoutPreset);
+  if (body.tagline !== undefined) push('booking_tagline', body.tagline);
+  if (body.aboutText !== undefined) push('booking_about_text', body.aboutText);
+  if (body.faq !== undefined) push('booking_faq', JSON.stringify(body.faq));
+  if (body.theme !== undefined) push('booking_theme', body.theme);
   if (body.notifyEmail !== undefined) push('booking_notify_email', body.notifyEmail);
   if (body.roomLabels !== undefined) push('booking_room_labels', JSON.stringify(body.roomLabels));
   return out;
@@ -115,6 +126,27 @@ export async function updateConfig(
 
   const cfg = await readBookingConfig(db);
   return { ...cfg, bookingSlug, bookingUrl: buildBookingUrl(bookingSlug) };
+}
+
+export type BrandingField = 'logo' | 'cover';
+
+const BRANDING_SETTING_KEY: Record<BrandingField, string> = {
+  logo: 'booking_logo_url',
+  cover: 'booking_cover_url',
+};
+
+// Sube una imagen de branding (logo o portada) al object storage y persiste su
+// URL en el KV settings del tenant. Devuelve la URL pública resultante.
+export async function uploadBranding(
+  db: TenantDb,
+  tenant: Tenant,
+  field: BrandingField,
+  buffer: Buffer,
+  contentType: string,
+): Promise<{ url: string }> {
+  const url = await uploadImage(buffer, contentType, `branding/${tenant.id}/${field}`);
+  await upsertSetting(db, BRANDING_SETTING_KEY[field], url);
+  return { url };
 }
 
 // ── Solicitudes ──────────────────────────────────────────────────────────────
@@ -201,6 +233,20 @@ export async function putTreatmentRooms(db: TenantDb, treatmentId: string, rooms
   const unique = [...new Set(rooms)].sort((a, b) => a - b);
   await repo.replaceTreatmentRooms(db, treatmentId, unique);
   return { rooms: unique };
+}
+
+export async function getTreatmentCapacity(db: TenantDb, treatmentId: string) {
+  return { maxConcurrent: await repo.getTreatmentMaxConcurrent(db, treatmentId) };
+}
+
+export async function putTreatmentCapacity(
+  db: TenantDb,
+  treatmentId: string,
+  maxConcurrent: number | null,
+) {
+  const ok = await repo.setTreatmentMaxConcurrent(db, treatmentId, maxConcurrent);
+  if (!ok) throw Errors.notFound('Servicio no encontrado', 'TREATMENT_NOT_FOUND');
+  return { maxConcurrent };
 }
 
 export async function getTreatmentOperators(db: TenantDb, treatmentId: string) {

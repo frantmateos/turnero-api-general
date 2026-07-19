@@ -162,6 +162,33 @@ export async function replaceTreatmentRooms(
   });
 }
 
+// Tope de turnos en paralelo del servicio. NULL = sin límite propio.
+export async function getTreatmentMaxConcurrent(
+  db: TenantDb,
+  treatmentId: string,
+): Promise<number | null> {
+  const [row] = await db
+    .select({ maxConcurrent: treatments.maxConcurrent })
+    .from(treatments)
+    .where(eq(treatments.id, treatmentId))
+    .limit(1);
+  return row?.maxConcurrent ?? null;
+}
+
+// Setea el tope (o lo limpia con NULL). Devuelve false si el servicio no existe.
+export async function setTreatmentMaxConcurrent(
+  db: TenantDb,
+  treatmentId: string,
+  maxConcurrent: number | null,
+): Promise<boolean> {
+  const rows = await db
+    .update(treatments)
+    .set({ maxConcurrent })
+    .where(eq(treatments.id, treatmentId))
+    .returning({ id: treatments.id });
+  return rows.length > 0;
+}
+
 export async function getTreatmentOperators(
   db: TenantDb,
   treatmentId: string,

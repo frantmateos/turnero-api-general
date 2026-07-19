@@ -32,6 +32,8 @@ export interface OccupiedInterval {
   durationMinutes: number;
   room: number | null;
   employeeId: string | null;
+  treatmentId: string;
+  serviceUnitIndex: number | null;
 }
 
 export interface BookableTreatment {
@@ -39,6 +41,7 @@ export interface BookableTreatment {
   name: string;
   durationMinutes: number;
   price: string;
+  maxConcurrent: number | null;
 }
 
 // Tratamientos activos ofrecibles. Si `allowed` es una lista, se filtra por ella.
@@ -57,6 +60,7 @@ export async function listBookableTreatments(
       name: treatments.name,
       durationMinutes: treatments.durationMinutes,
       price: treatments.price,
+      maxConcurrent: treatments.maxConcurrent,
     })
     .from(treatments)
     .where(and(...conds))
@@ -73,6 +77,7 @@ export async function treatmentById(
       name: treatments.name,
       durationMinutes: treatments.durationMinutes,
       price: treatments.price,
+      maxConcurrent: treatments.maxConcurrent,
     })
     .from(treatments)
     .where(and(eq(treatments.id, id), eq(treatments.active, true)))
@@ -115,6 +120,8 @@ export async function occupiedForDay(
       durationMinutes: appointments.durationMinutes,
       room: appointments.room,
       employeeId: appointments.employeeId,
+      treatmentId: appointments.treatmentId,
+      serviceUnitIndex: appointments.serviceUnitIndex,
     })
     .from(appointments)
     .where(and(...conds));
@@ -224,6 +231,7 @@ export async function insertBookingAppointment(
     treatmentId: string;
     employeeId: string | null;
     room: number;
+    serviceUnitIndex: number | null;
     datetime: Date;
     durationMinutes: number;
     price: string;
@@ -238,6 +246,7 @@ export async function insertBookingAppointment(
       treatmentId: data.treatmentId,
       employeeId: data.employeeId,
       room: data.room,
+      serviceUnitIndex: data.serviceUnitIndex,
       datetime: data.datetime,
       durationMinutes: data.durationMinutes,
       attendance: 'expected',
@@ -280,6 +289,7 @@ export async function findAppointmentByManageToken(db: TenantDb, tokenHash: stri
       attendance: appointments.attendance,
       treatmentId: appointments.treatmentId,
       treatmentName: treatments.name,
+      maxConcurrent: treatments.maxConcurrent,
     })
     .from(bookingManageTokens)
     .innerJoin(appointments, eq(appointments.id, bookingManageTokens.appointmentId))
@@ -293,7 +303,7 @@ export async function findAppointmentByManageToken(db: TenantDb, tokenHash: stri
 export async function moveAppointment(
   db: TenantDbOrTx,
   appointmentId: string,
-  data: { datetime: Date; room: number; employeeId: string | null },
+  data: { datetime: Date; room: number; employeeId: string | null; serviceUnitIndex: number | null },
 ): Promise<void> {
   await db
     .update(appointments)
@@ -301,6 +311,7 @@ export async function moveAppointment(
       datetime: data.datetime,
       room: data.room,
       employeeId: data.employeeId,
+      serviceUnitIndex: data.serviceUnitIndex,
       reminderSentAt: null,
       confirmationStatus: 'none',
       confirmationAt: null,

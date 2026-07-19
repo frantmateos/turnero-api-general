@@ -18,6 +18,10 @@ export interface AvailabilityInput {
   dayWindows: ScheduleWindow[];
   // Camillas habilitadas para el servicio. null = todas (1..boxesCount).
   allowedRooms: number[] | null;
+  // Servicio que se está reservando (para contar sus turnos en paralelo).
+  treatmentId: string;
+  // Tope de turnos del servicio en paralelo. null = sin límite propio.
+  maxConcurrent: number | null;
   // Solo cuando operatorRequired:
   eligibleEmployeeIds: string[];
   schedulesByEmployee: Map<string, ScheduleWindow[]>;
@@ -31,6 +35,8 @@ export interface SlotAssignment {
   ok: boolean;
   room: number | null;
   employeeId: string | null;
+  // Cupo del servicio asignado (1..maxConcurrent) o null si no hay tope.
+  serviceUnitIndex: number | null;
 }
 
 interface OccInMinutes {
@@ -38,6 +44,8 @@ interface OccInMinutes {
   end: number;
   room: number | null;
   employeeId: string | null;
+  treatmentId: string;
+  serviceUnitIndex: number | null;
 }
 
 // Pre-computa los intervalos ocupados en minutos del día, expandidos por el
@@ -51,6 +59,8 @@ function toMinuteOccupancy(input: AvailabilityInput): OccInMinutes[] {
       end: start + o.durationMinutes + buffer,
       room: o.room,
       employeeId: o.employeeId,
+      treatmentId: o.treatmentId,
+      serviceUnitIndex: o.serviceUnitIndex,
     };
   });
 }
@@ -71,7 +81,7 @@ export function evaluateSlot(
   occ: OccInMinutes[],
   startMin: number,
 ): SlotAssignment {
-  const NO: SlotAssignment = { ok: false, room: null, employeeId: null };
+  const NO: SlotAssignment = { ok: false, room: null, employeeId: null, serviceUnitIndex: null };
   const { config, durationMinutes } = input;
   const endMin = startMin + durationMinutes;
 
@@ -93,9 +103,29 @@ export function evaluateSlot(
   const assignedRoom = allowed.find((r) => !usedRooms.has(r));
   if (assignedRoom === undefined) return NO;
 
+  // Tope de turnos del servicio en paralelo (ej.: 2 equipos de láser). Cuenta
+  // TODOS los turnos solapados del mismo servicio (staff + auto-reserva); si hay
+  // cupo, asigna el índice libre más bajo. El guard de carrera real es el
+  // exclusion constraint `appts_no_service_overlap`.
+  let serviceUnitIndex: number | null = null;
+  if (input.maxConcurrent != null) {
+    const sameService = overlapping.filter((o) => o.treatmentId === input.treatmentId);
+    if (sameService.length >= input.maxConcurrent) return NO;
+    const usedUnits = new Set(
+      sameService.map((o) => o.serviceUnitIndex).filter((u): u is number => u != null),
+    );
+    for (let u = 1; u <= input.maxConcurrent; u++) {
+      if (!usedUnits.has(u)) {
+        serviceUnitIndex = u;
+        break;
+      }
+    }
+    if (serviceUnitIndex === null) return NO; // defensivo: no debería ocurrir
+  }
+
   // Sin operador requerido: alcanza con camilla libre.
   if (!config.operatorRequired) {
-    return { ok: true, room: assignedRoom, employeeId: null };
+    return { ok: true, room: assignedRoom, employeeId: null, serviceUnitIndex };
   }
 
   // Con operador: buscar uno elegible, agendado y libre.
@@ -108,7 +138,7 @@ export function evaluateSlot(
     if (!scheduled) continue;
     const busy = overlapping.some((o) => o.employeeId === empId);
     if (busy) continue;
-    return { ok: true, room: assignedRoom, employeeId: empId };
+    return { ok: true, room: assignedRoom, employeeId: empId, serviceUnitIndex };
   }
   return NO;
 }

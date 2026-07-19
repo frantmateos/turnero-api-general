@@ -38,6 +38,9 @@ export const treatments = pgTable('treatments', {
   durationMinutes: integer('duration_minutes').default(60).notNull(),
   price: numeric('price', { precision: 10, scale: 2 }).notNull(),
   active: boolean('active').default(true).notNull(),
+  // Máximo de turnos de ESTE servicio en paralelo (ej.: 2 equipos de láser → 2).
+  // NULL = sin límite propio (solo acotado por las camillas).
+  maxConcurrent: integer('max_concurrent'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -141,6 +144,9 @@ export const appointments = pgTable('appointments', {
   packageId: uuid('package_id').references(() => packages.id), // nullable
   packageTreatmentId: uuid('package_treatment_id').references(() => packageTreatments.id), // nullable
   room: integer('room').notNull(), // 1 to N
+  // Cupo del servicio (1..treatments.max_concurrent) que ocupa este turno. NULL
+  // si el servicio no tiene límite. Ver migración 0019 (appts_no_service_overlap).
+  serviceUnitIndex: integer('service_unit_index'),
   datetime: timestamp('datetime', { withTimezone: true }).notNull(),
   durationMinutes: integer('duration_minutes').notNull(),
   // Two independent dimensions:
@@ -236,6 +242,10 @@ export const products = pgTable('products', {
   // decrement stock, and low-stock alerts are suppressed.
   trackStock: boolean('track_stock').default(true).notNull(),
   active: boolean('active').default(true).notNull(),
+  // Vitrina pública (página de reservas): descripción, imagen y visibilidad.
+  description: text('description'),
+  imageUrl: text('image_url'),
+  showInCatalog: boolean('show_in_catalog').default(false).notNull(),
 });
 
 export const productSales = pgTable('product_sales', {
@@ -268,6 +278,39 @@ export const settings = pgTable('settings', {
   key: text('key').unique().notNull(),
   value: text('value').notNull(),
   description: text('description'),
+});
+
+// ── Contenido de la página pública (equipo / galería / reseñas) ───────────────
+// Ver migración 0022_public_page_content.sql.
+export const teamMembers = pgTable('team_members', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  role: text('role'), // especialidad / matrícula
+  bio: text('bio'),
+  photoUrl: text('photo_url'),
+  active: boolean('active').default(true).notNull(),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
+export const galleryImages = pgTable('gallery_images', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  imageUrl: text('image_url').notNull(),
+  caption: text('caption'),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+});
+
+export const testimonials = pgTable('testimonials', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  authorName: text('author_name').notNull(),
+  text: text('text').notNull(),
+  photoUrl: text('photo_url'),
+  rating: integer('rating'), // 1-5, nullable; preparado para sync futuro
+  source: text('source').default('manual').notNull(),
+  active: boolean('active').default(true).notNull(),
+  sortOrder: integer('sort_order').default(0).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
 });
 
 export const cashRegisters = pgTable('cash_registers', {
@@ -429,6 +472,9 @@ export type SalePayment = typeof salePayments.$inferSelect;
 export type CashRegister = typeof cashRegisters.$inferSelect;
 export type CashExpense = typeof cashExpenses.$inferSelect;
 export type Setting = typeof settings.$inferSelect;
+export type TeamMember = typeof teamMembers.$inferSelect;
+export type GalleryImage = typeof galleryImages.$inferSelect;
+export type Testimonial = typeof testimonials.$inferSelect;
 export type ReminderMessage = typeof reminderMessages.$inferSelect;
 export type EmployeeSchedule = typeof employeeSchedules.$inferSelect;
 export type EmployeeTimeOff = typeof employeeTimeOff.$inferSelect;

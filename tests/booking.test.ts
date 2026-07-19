@@ -451,6 +451,89 @@ describe('Allow-list de servicios: se enforce en el write path', () => {
   });
 });
 
+describe('Tope de turnos por servicio (máximo en paralelo)', () => {
+  // Día limpio del mismo weekday (tiene horario de clínica), lejos del resto.
+  const capDateObj = new Date(`${TEST_DATE}T00:00:00Z`);
+  capDateObj.setUTCDate(capDateObj.getUTCDate() + 7);
+  const CAP_DATE = capDateObj.toISOString().slice(0, 10);
+  let capTreatmentId: string;
+
+  beforeAll(async () => {
+    await authReq('PATCH', tenantUrl('/settings'), [{ key: 'boxes_count', value: '5' }]);
+    await authReq('PATCH', tenantUrl('/booking/config'), {
+      operatorRequired: false,
+      approvalMode: 'instant',
+      allowedTreatments: 'all',
+    });
+    const t = await authReq('POST', tenantUrl('/treatments'), {
+      name: 'Laser (2 equipos)',
+      price: 6000,
+      durationMinutes: 60,
+    });
+    capTreatmentId = t.json().data.id;
+    // 2 equipos → máximo 2 en paralelo, aunque haya 5 camillas.
+    const cap = await authReq('PUT', tenantUrl(`/booking/treatments/${capTreatmentId}/capacity`), {
+      maxConcurrent: 2,
+    });
+    expect(cap.statusCode).toBe(200);
+    expect(cap.json().data.maxConcurrent).toBe(2);
+  });
+
+  const bookCap = (time: string, phone: string) =>
+    pub('POST', `/api/v1/public/${BOOKING_SLUG}/appointments`, {
+      date: CAP_DATE,
+      time,
+      treatmentId: capTreatmentId,
+      firstName: 'Cap',
+      lastName: 'Test',
+      phone,
+      consent: true,
+    });
+
+  it('permite 2 en paralelo y corta el 3ro, aunque sobren camillas', async () => {
+    const a = await bookCap('10:00', '1130000001');
+    const b = await bookCap('10:00', '1130000002');
+    expect(a.statusCode).toBe(200);
+    expect(b.statusCode).toBe(200);
+
+    // Con 2 ya tomados (de 2), el motor no ofrece más las 10:00 para este servicio.
+    const avail = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${CAP_DATE}&treatmentId=${capTreatmentId}`,
+    );
+    expect(avail.json().data.slots).not.toContain('10:00');
+
+    // Y un 3er intento explícito a la misma hora se rechaza.
+    const c = await bookCap('10:00', '1130000003');
+    expect(c.statusCode).toBe(409);
+    expect(c.json().code).toBe('SLOT_TAKEN');
+  });
+
+  it('otro horario del mismo servicio sigue disponible', async () => {
+    const avail = await pub(
+      'GET',
+      `/api/v1/public/${BOOKING_SLUG}/availability?date=${CAP_DATE}&treatmentId=${capTreatmentId}`,
+    );
+    expect(avail.json().data.slots).toContain('11:00');
+  });
+
+  it('el candado de DB impide un 2do turno en el mismo cupo del servicio', async () => {
+    const client = getTenantPool(schemaName).client;
+    const when = `${CAP_DATE} 16:00:00-03`;
+    await client.unsafe(
+      `INSERT INTO appointments (treatment_id, room, service_unit_index, datetime, duration_minutes)
+       VALUES ('${capTreatmentId}', 1, 1, '${when}', 60)`,
+    );
+    // Mismo servicio + mismo cupo (1) solapado → viola appts_no_service_overlap.
+    await expect(
+      client.unsafe(
+        `INSERT INTO appointments (treatment_id, room, service_unit_index, datetime, duration_minutes)
+         VALUES ('${capTreatmentId}', 2, 1, '${CAP_DATE} 16:30:00-03', 60)`,
+      ),
+    ).rejects.toMatchObject({ code: '23P01' });
+  });
+});
+
 describe('Paquete: la sesión se descuenta al asistir, no al vincular', () => {
   let pkgId: string;
   let pkgTreatmentId: string;

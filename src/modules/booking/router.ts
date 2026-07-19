@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
+import fastifyMultipart from '@fastify/multipart';
 import { Type } from '@sinclair/typebox';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { requireTenantDb } from '../../lib/auth.js';
 import { AppError } from '../../lib/errors.js';
 import { tenantGuard } from '../../lib/guards.js';
-import { ErrorResponse, IdParam } from '../../lib/schemas.js';
+import { DataResponse, ErrorResponse, IdParam } from '../../lib/schemas.js';
+import { MAX_IMAGE_BYTES } from '../../lib/storage.js';
 import {
   BookingConfigResponse,
   BookingRequestListResponse,
@@ -14,8 +16,10 @@ import {
   ClosedDateResponse,
   CreateClosedDateBody,
   PutClinicHoursBody,
+  PutTreatmentCapacityBody,
   PutTreatmentOperatorsBody,
   PutTreatmentRoomsBody,
+  TreatmentCapacityResponse,
   TreatmentOperatorsResponse,
   TreatmentRoomsResponse,
   UpdateBookingConfigBody,
@@ -29,7 +33,17 @@ function requireTenant(req: { tenant: unknown }) {
   return req.tenant as import('../../db/global/schema.js').Tenant;
 }
 
+const BrandingFieldParam = Type.Object({
+  field: Type.Union([Type.Literal('logo'), Type.Literal('cover')]),
+});
+const BrandingUploadResponse = DataResponse(Type.Object({ url: Type.String() }));
+
 export async function bookingRoutes(app: FastifyInstance): Promise<void> {
+  // Subida de imágenes de branding (logo/portada). Un solo archivo, tope 2 MB.
+  await app.register(fastifyMultipart, {
+    limits: { fileSize: MAX_IMAGE_BYTES, files: 1, fields: 0 },
+  });
+
   const r = app.withTypeProvider<TypeBoxTypeProvider>();
 
   r.get(
@@ -50,6 +64,42 @@ export async function bookingRoutes(app: FastifyInstance): Promise<void> {
     async (req) => ({
       data: await service.updateConfig(requireTenantDb(req), requireTenant(req), req.body),
     }),
+  );
+
+  r.post(
+    '/booking/branding/:field',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        consumes: ['multipart/form-data'],
+        params: BrandingFieldParam,
+        response: {
+          200: BrandingUploadResponse,
+          400: ErrorResponse,
+          413: ErrorResponse,
+          503: ErrorResponse,
+        },
+      },
+    },
+    async (req) => {
+      const file = await req.file();
+      if (!file) throw new AppError(400, 'NO_FILE', 'No se recibió ningún archivo');
+      let buffer: Buffer;
+      try {
+        buffer = await file.toBuffer();
+      } catch {
+        // @fastify/multipart lanza cuando el archivo supera el límite de tamaño.
+        throw new AppError(413, 'IMAGE_TOO_LARGE', 'La imagen supera el máximo de 2 MB');
+      }
+      const result = await service.uploadBranding(
+        requireTenantDb(req),
+        requireTenant(req),
+        req.params.field,
+        buffer,
+        file.mimetype,
+      );
+      return { data: result };
+    },
   );
 
   r.get(
@@ -150,6 +200,31 @@ export async function bookingRoutes(app: FastifyInstance): Promise<void> {
     },
     async (req) => ({
       data: await service.putTreatmentRooms(requireTenantDb(req), req.params.id, req.body.rooms),
+    }),
+  );
+
+  r.get(
+    '/booking/treatments/:id/capacity',
+    { preHandler: tenantGuard, schema: { params: IdParam, response: { 200: TreatmentCapacityResponse } } },
+    async (req) => ({ data: await service.getTreatmentCapacity(requireTenantDb(req), req.params.id) }),
+  );
+
+  r.put(
+    '/booking/treatments/:id/capacity',
+    {
+      preHandler: tenantGuard,
+      schema: {
+        params: IdParam,
+        body: PutTreatmentCapacityBody,
+        response: { 200: TreatmentCapacityResponse, 404: ErrorResponse },
+      },
+    },
+    async (req) => ({
+      data: await service.putTreatmentCapacity(
+        requireTenantDb(req),
+        req.params.id,
+        req.body.maxConcurrent,
+      ),
     }),
   );
 

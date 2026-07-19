@@ -19,9 +19,69 @@ export const ClinicResponse = DataResponse(
     welcomeText: Type.String(),
     instagram: Type.String(),
     contactPhone: Type.String(),
+    logoUrl: Type.String(),
+    coverUrl: Type.String(),
+    primaryColor: Type.String(),
+    secondaryColor: Type.String(),
+    fontPair: Type.Union([
+      Type.Literal('classic'),
+      Type.Literal('editorial'),
+      Type.Literal('modern'),
+      Type.Literal('warm'),
+    ]),
+    layoutPreset: Type.Union([
+      Type.Literal('clinico'),
+      Type.Literal('editorial'),
+      Type.Literal('bold'),
+    ]),
+    tagline: Type.String(),
+    aboutText: Type.String(),
+    faq: Type.Array(Type.Object({ q: Type.String(), a: Type.String() })),
+    theme: Type.Union([Type.Literal('light'), Type.Literal('dark')]),
+    hours: Type.Array(
+      Type.Object({
+        weekday: Type.Integer(),
+        startTime: Type.String(),
+        endTime: Type.String(),
+      }),
+    ),
     treatments: Type.Array(PublicTreatment),
   }),
 );
+
+const PublicProduct = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  name: Type.String(),
+  description: Nullable(Type.String()),
+  price: Nullable(Type.String()),
+  imageUrl: Nullable(Type.String()),
+});
+export const PublicProductsResponse = DataResponse(Type.Array(PublicProduct));
+
+const PublicTeamMember = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  name: Type.String(),
+  role: Nullable(Type.String()),
+  bio: Nullable(Type.String()),
+  photoUrl: Nullable(Type.String()),
+});
+export const PublicTeamResponse = DataResponse(Type.Array(PublicTeamMember));
+
+const PublicGalleryImage = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  imageUrl: Type.String(),
+  caption: Nullable(Type.String()),
+});
+export const PublicGalleryResponse = DataResponse(Type.Array(PublicGalleryImage));
+
+const PublicTestimonial = Type.Object({
+  id: Type.String({ format: 'uuid' }),
+  authorName: Type.String(),
+  text: Type.String(),
+  photoUrl: Nullable(Type.String()),
+  rating: Nullable(Type.Integer()),
+});
+export const PublicTestimonialsResponse = DataResponse(Type.Array(PublicTestimonial));
 
 export const EmployeesQuery = Type.Object({ treatmentId: Type.String({ format: 'uuid' }) });
 export const EmployeesResponse = DataResponse(

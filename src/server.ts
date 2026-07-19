@@ -31,6 +31,9 @@ import { packageTemplatesRoutes } from './modules/package-templates/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
 import { bookingRoutes } from './modules/booking/router.js';
+import { teamMembersRoutes } from './modules/team-members/router.js';
+import { galleryRoutes } from './modules/gallery/router.js';
+import { testimonialsRoutes } from './modules/testimonials/router.js';
 import { publicBookingRoutes } from './modules/public-booking/router.js';
 import { salesRoutes } from './modules/sales/router.js';
 import { billingRoutes } from './modules/billing/router.js';
@@ -187,6 +190,9 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(billingRoutes);
           await tenantInstance.register(remindersRoutes);
           await tenantInstance.register(bookingRoutes);
+          await tenantInstance.register(teamMembersRoutes);
+          await tenantInstance.register(galleryRoutes);
+          await tenantInstance.register(testimonialsRoutes);
         },
         { prefix: '/:tenantId' },
       );
