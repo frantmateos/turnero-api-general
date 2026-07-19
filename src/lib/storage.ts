@@ -62,6 +62,11 @@ function getClient(): S3Client {
       // path-style para R2/MinIO; virtual-hosted (false) para Railway Buckets.
       forcePathStyle: s.forcePathStyle,
       credentials: { accessKeyId: s.accessKeyId, secretAccessKey: s.secretAccessKey },
+      // El AWS SDK v3 agrega por default un checksum CRC32 + streaming aws-chunked
+      // en cada request; los stores S3-compatibles (Railway/Tigris, R2, MinIO) no
+      // lo firman igual y devuelven SignatureDoesNotMatch. Volvemos al modo clásico.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     });
   }
   return cachedClient;
