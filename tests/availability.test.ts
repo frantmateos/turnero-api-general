@@ -166,6 +166,76 @@ describe('Motor · camillas: buffer entre turnos', () => {
   });
 });
 
+// ── A2 · Cupo por FRANJA (capacidad variable por hora, modo boxes) ───────────
+
+describe('Motor · cupo por franja (capacidad variable)', () => {
+  it('franja con capacidad 3: el 4° en paralelo NO se da aunque sobren boxes', () => {
+    const i = input({
+      config: cfg({ boxesCount: 5 }),
+      dayWindows: [{ startMin: H(9), endMin: H(18), capacity: 3 }],
+      occupied: [
+        occ(H(10), 60, { room: 1 }),
+        occ(H(10), 60, { room: 2 }),
+        occ(H(10), 60, { room: 3 }),
+      ],
+    });
+    expect(resolveAssignment(i, H(10)).ok).toBe(false); // boxes 4 y 5 libres, pero cupo 3
+  });
+
+  it('franja con capacidad 3 y 2 turnos: hay lugar', () => {
+    const i = input({
+      config: cfg({ boxesCount: 5 }),
+      dayWindows: [{ startMin: H(9), endMin: H(18), capacity: 3 }],
+      occupied: [occ(H(10), 60, { room: 1 }), occ(H(10), 60, { room: 2 })],
+    });
+    expect(resolveAssignment(i, H(10)).ok).toBe(true);
+  });
+
+  it('mañana 3 / tarde 4: cada franja aplica su cupo', () => {
+    const morning3 = Array.from({ length: 3 }, (_, k) => occ(H(10), 60, { room: k + 1 }));
+    const afternoon3 = Array.from({ length: 3 }, (_, k) => occ(H(15), 60, { room: k + 1 }));
+    const i = input({
+      config: cfg({ boxesCount: 5 }),
+      dayWindows: [
+        { startMin: H(9), endMin: H(13), capacity: 3 },
+        { startMin: H(13), endMin: H(18), capacity: 4 },
+      ],
+      occupied: [...morning3, ...afternoon3],
+    });
+    expect(resolveAssignment(i, H(10)).ok).toBe(false); // mañana: 3 ocupa el cupo 3
+    expect(resolveAssignment(i, H(15)).ok).toBe(true); // tarde: 3 < cupo 4
+  });
+
+  it('el cupo de la franja cuenta TODOS los servicios (clínico-wide)', () => {
+    const i = input({
+      config: cfg({ boxesCount: 5 }),
+      dayWindows: [{ startMin: H(9), endMin: H(18), capacity: 1 }],
+      occupied: [occ(H(10), 60, { room: 1, treatmentId: T2 })],
+    });
+    expect(resolveAssignment(i, H(10)).ok).toBe(false); // otro servicio ya llenó el cupo 1
+  });
+
+  it('el cupo usa solapamiento REAL (el buffer no infla el conteo de la franja)', () => {
+    const i = input({
+      config: cfg({ boxesCount: 5, bufferMinutes: 30 }),
+      dayWindows: [{ startMin: H(9), endMin: H(18), capacity: 1 }],
+      occupied: [occ(H(10), 60, { room: 1 })], // 10:00-11:00
+    });
+    // 11:00-12:00 no se solapa realmente con 10:00-11:00 → cupo libre (aunque el
+    // buffer haga que la camilla 1 siga "ocupada"): usa otra camilla y entra.
+    expect(resolveAssignment(i, H(11)).ok).toBe(true);
+  });
+
+  it('capacity null → sin tope de franja (lo limitan los boxes)', () => {
+    const i = input({
+      config: cfg({ boxesCount: 2 }),
+      dayWindows: [{ startMin: H(9), endMin: H(18) }], // sin capacity
+      occupied: [occ(H(10), 60, { room: 1 }), occ(H(10), 60, { room: 2 })],
+    });
+    expect(resolveAssignment(i, H(10)).ok).toBe(false); // 2 boxes ocupados = tope por boxes
+  });
+});
+
 // ── B · Tope por APARATO propio (max_concurrent) ─────────────────────────────
 
 describe('Motor · max_concurrent (aparato/equipo propio)', () => {

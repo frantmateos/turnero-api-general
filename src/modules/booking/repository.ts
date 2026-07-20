@@ -124,6 +124,7 @@ export function getClinicHours(db: TenantDb) {
       weekday: clinicHours.weekday,
       startTime: clinicHours.startTime,
       endTime: clinicHours.endTime,
+      capacity: clinicHours.capacity,
     })
     .from(clinicHours)
     .orderBy(clinicHours.weekday, clinicHours.startTime);
@@ -131,7 +132,7 @@ export function getClinicHours(db: TenantDb) {
 
 export async function replaceClinicHours(
   db: TenantDb,
-  entries: { weekday: number; startTime: string; endTime: string }[],
+  entries: { weekday: number; startTime: string; endTime: string; capacity?: number | null }[],
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.delete(clinicHours);

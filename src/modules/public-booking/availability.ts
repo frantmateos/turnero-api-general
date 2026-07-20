@@ -6,6 +6,9 @@ import { instantToMinutes, localInstant } from './time.js';
 export interface ScheduleWindow {
   startMin: number;
   endMin: number;
+  // Solo en ventanas de la clínica (modo boxes): tope de turnos en paralelo de
+  // esa franja. undefined/null = sin tope propio → lo limita la cantidad de boxes.
+  capacity?: number | null;
 }
 
 export interface AvailabilityInput {
@@ -40,8 +43,10 @@ export interface SlotAssignment {
 }
 
 interface OccInMinutes {
-  start: number;
+  start: number; // con buffer (para camillas / no-solapamiento por recurso)
   end: number;
+  rawStart: number; // sin buffer (para el cupo clínico-wide de la franja)
+  rawEnd: number;
   room: number | null;
   employeeId: string | null;
   treatmentId: string;
@@ -49,14 +54,18 @@ interface OccInMinutes {
 }
 
 // Pre-computa los intervalos ocupados en minutos del día, expandidos por el
-// buffer en ambos extremos (garantiza `buffer` de separación real).
+// buffer en ambos extremos (garantiza `buffer` de separación real). Guarda
+// además el intervalo crudo (sin buffer) para el cupo por franja.
 function toMinuteOccupancy(input: AvailabilityInput): OccInMinutes[] {
   const buffer = input.config.bufferMinutes;
   return input.occupied.map((o) => {
     const start = instantToMinutes(o.start, input.date);
+    const end = start + o.durationMinutes;
     return {
       start: start - buffer,
-      end: start + o.durationMinutes + buffer,
+      end: end + buffer,
+      rawStart: start,
+      rawEnd: end,
       room: o.room,
       employeeId: o.employeeId,
       treatmentId: o.treatmentId,
@@ -89,11 +98,19 @@ export function evaluateSlot(
   const instant = localInstant(input.date, startMin);
   if (instant.getTime() < input.now.getTime() + config.minNoticeHours * 3600_000) return NO;
 
-  // Dentro del horario de atención de la clínica (alguna ventana del día lo contiene).
-  const withinClinic = input.dayWindows.some((w) => startMin >= w.startMin && endMin <= w.endMin);
-  if (!withinClinic) return NO;
+  // Dentro del horario de atención de la clínica: la ventana del día que lo contiene.
+  const window = input.dayWindows.find((w) => startMin >= w.startMin && endMin <= w.endMin);
+  if (!window) return NO;
 
   const overlapping = occ.filter((o) => overlaps(startMin, endMin, o.start, o.end));
+
+  // Cupo de la franja (modo boxes): tope de turnos EN PARALELO de la clínica en
+  // esa ventana (ej.: mañana 3, tarde 4). Cuenta el solapamiento real (sin
+  // buffer) de todos los turnos, de cualquier servicio. null = sin tope → boxes.
+  if (window.capacity != null) {
+    const concurrent = occ.filter((o) => overlaps(startMin, endMin, o.rawStart, o.rawEnd)).length;
+    if (concurrent >= window.capacity) return NO;
+  }
 
   // Capacidad: camillas habilitadas para el servicio que estén libres.
   const allowed = allowedRoomSet(input);
