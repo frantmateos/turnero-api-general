@@ -364,6 +364,8 @@ export const clinicHours = pgTable(
     weekday: integer('weekday').notNull(), // 0=domingo..6=sábado
     startTime: time('start_time').notNull(),
     endTime: time('end_time').notNull(),
+    // Turnos en paralelo permitidos en esta franja (modo boxes). NULL = usa boxes.
+    capacity: integer('capacity'),
   },
   (t) => [index('idx_clinic_hours_weekday').on(t.weekday)],
 );

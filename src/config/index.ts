@@ -140,14 +140,15 @@ export const config = {
   // la subida de imágenes queda deshabilitada (el resto del booking funciona).
   // Railway Buckets expone estas variables; también sirve cualquier S3/R2.
   storage: {
-    endpoint: optional('S3_ENDPOINT'),
-    region: process.env.S3_REGION ?? 'auto',
-    bucket: optional('S3_BUCKET'),
-    accessKeyId: optional('S3_ACCESS_KEY_ID'),
-    secretAccessKey: optional('S3_SECRET_ACCESS_KEY'),
+    // `.trim()` defensivo: un \n al pegar la credencial rompe la firma (SignatureDoesNotMatch).
+    endpoint: optional('S3_ENDPOINT')?.trim(),
+    region: (process.env.S3_REGION ?? 'auto').trim(),
+    bucket: optional('S3_BUCKET')?.trim(),
+    accessKeyId: optional('S3_ACCESS_KEY_ID')?.trim(),
+    secretAccessKey: optional('S3_SECRET_ACCESS_KEY')?.trim(),
     // URL pública base desde donde se sirven los objetos (con o sin CDN delante).
     // Ej: https://pub-xxxx.r2.dev (R2) o el dominio del proxy público (Railway).
-    publicUrl: optional('S3_PUBLIC_URL'),
+    publicUrl: optional('S3_PUBLIC_URL')?.trim(),
     // Estilo de URL del cliente S3. path-style (default) sirve para R2/MinIO;
     // Railway Buckets usa virtual-hosted → seteá S3_FORCE_PATH_STYLE=false.
     forcePathStyle: (process.env.S3_FORCE_PATH_STYLE ?? 'true') !== 'false',

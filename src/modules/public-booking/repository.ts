@@ -169,6 +169,7 @@ export function getClinicHours(db: TenantDb) {
       weekday: clinicHours.weekday,
       startTime: clinicHours.startTime,
       endTime: clinicHours.endTime,
+      capacity: clinicHours.capacity,
     })
     .from(clinicHours)
     .orderBy(clinicHours.weekday, clinicHours.startTime);

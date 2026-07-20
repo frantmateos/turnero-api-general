@@ -211,7 +211,7 @@ export function getClinicHours(db: TenantDb) {
 
 export async function putClinicHours(
   db: TenantDb,
-  entries: { weekday: number; startTime: string; endTime: string }[],
+  entries: { weekday: number; startTime: string; endTime: string; capacity?: number | null }[],
 ) {
   for (const e of entries) {
     if (e.startTime >= e.endTime) {

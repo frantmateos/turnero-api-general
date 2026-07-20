@@ -155,7 +155,7 @@ export async function getEligibleEmployees(db: TenantDb, cfg: BookingConfig, tre
 // horario semanal, cae al horario plano de agenda (Lun-Sáb; domingo cerrado).
 function clinicWindowsForDate(
   cfg: BookingConfig,
-  allHours: { weekday: number; startTime: string; endTime: string }[],
+  allHours: { weekday: number; startTime: string; endTime: string; capacity: number | null }[],
   date: string,
 ): ScheduleWindow[] {
   const weekday = weekdayOf(date);
@@ -166,7 +166,11 @@ function clinicWindowsForDate(
   }
   return allHours
     .filter((h) => h.weekday === weekday)
-    .map((h) => ({ startMin: timeToMinutes(h.startTime), endMin: timeToMinutes(h.endTime) }));
+    .map((h) => ({
+      startMin: timeToMinutes(h.startTime),
+      endMin: timeToMinutes(h.endTime),
+      capacity: h.capacity,
+    }));
 }
 
 // Arma el input del motor para un día + tratamiento (horario semanal, camillas

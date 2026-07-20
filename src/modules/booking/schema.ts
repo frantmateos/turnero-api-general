@@ -117,6 +117,8 @@ export const ClinicHoursEntry = Type.Object({
   weekday: Type.Integer({ minimum: 0, maximum: 6 }),
   startTime: Type.String({ pattern: '^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$' }),
   endTime: Type.String({ pattern: '^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$' }),
+  // Turnos en paralelo de esa franja (modo boxes). Nullable/ausente = usa boxes.
+  capacity: Type.Optional(Nullable(Type.Integer({ minimum: 1 }))),
 });
 export const ClinicHoursResponse = DataResponse(Type.Array(ClinicHoursEntry));
 export const PutClinicHoursBody = Type.Object({ entries: Type.Array(ClinicHoursEntry) });
