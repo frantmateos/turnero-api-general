@@ -11,6 +11,10 @@ export const Product = Type.Object({
   trackStock: Type.Boolean(),
   active: Type.Boolean(),
   lowStock: Type.Boolean(),
+  // Campos de vitrina pública.
+  description: Nullable(Type.String()),
+  imageUrl: Nullable(Type.String()),
+  showInCatalog: Type.Boolean(),
 });
 
 export const ProductListResponse = DataResponse(Type.Array(Product));
@@ -23,6 +27,8 @@ export const CreateProductBody = Type.Object({
   stock: Type.Optional(Type.Integer({ minimum: 0 })),
   minStock: Type.Optional(Type.Integer({ minimum: 0 })),
   trackStock: Type.Optional(Type.Boolean()),
+  description: Type.Optional(Nullable(Type.String({ maxLength: 500 }))),
+  showInCatalog: Type.Optional(Type.Boolean()),
 });
 
 export const UpdateProductBody = Type.Partial(
@@ -34,5 +40,9 @@ export const UpdateProductBody = Type.Partial(
     minStock: Type.Integer({ minimum: 0 }),
     trackStock: Type.Boolean(),
     active: Type.Boolean(),
+    description: Nullable(Type.String({ maxLength: 500 })),
+    showInCatalog: Type.Boolean(),
   }),
 );
+
+export const ProductImageUploadResponse = DataResponse(Type.Object({ url: Type.String() }));

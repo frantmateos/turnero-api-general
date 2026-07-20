@@ -87,6 +87,7 @@ export async function findCandidateAppointments(
     JOIN clients c ON c.id = a.client_id
     LEFT JOIN treatments t ON t.id = a.treatment_id
     WHERE a.attendance = 'expected'
+      AND a.booking_status <> 'pending'
       AND a.confirmation_status = 'none'
       AND c.deleted_at IS NULL
       AND c.phone IS NOT NULL

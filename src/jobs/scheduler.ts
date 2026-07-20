@@ -12,6 +12,7 @@ import { runRefreshTokenPurge } from './refresh-token-purge.job.js';
 import { runAppointmentReminder } from './appointment-reminder.job.js';
 import { runWhatsappReminder } from './whatsapp-reminder.job.js';
 import { runDepositReconciliation } from './deposit-reconciliation.job.js';
+import { runBookingRequestExpiry } from './booking-request-expiry.job.js';
 
 const log = moduleLogger('scheduler');
 const TIMEZONE = 'America/Argentina/Buenos_Aires';
@@ -69,6 +70,7 @@ export function registerJobs(): ScheduledTask[] {
     scheduleCron('appointment-reminder', DAILY_AT_10, runAppointmentReminder),
     scheduleCron('whatsapp-reminder', EVERY_10_MIN, runWhatsappReminder),
     scheduleCron('deposit-reconciliation', EVERY_15_MIN, runDepositReconciliation),
+    scheduleCron('booking-request-expiry', DAILY_AT_MIDNIGHT, runBookingRequestExpiry),
   ];
   log.info(
     'Jobs programados (diarios: billing 00:00 ART, email 10:00 ART; WhatsApp cada 10 min)',

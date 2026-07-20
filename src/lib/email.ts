@@ -65,7 +65,7 @@ async function sendEmail(
   to: string,
   subject: string,
   html: string,
-  opts?: { replyTo?: string },
+  opts?: { replyTo?: string; attachments?: { filename: string; content: string }[] },
 ): Promise<void> {
   const resend = getResend();
   if (!resend) {
@@ -79,6 +79,7 @@ async function sendEmail(
     subject,
     html,
     ...(opts?.replyTo ? { replyTo: opts.replyTo } : {}),
+    ...(opts?.attachments ? { attachments: opts.attachments } : {}),
   });
   // Resend NO tira excepción ante un rechazo de la API: devuelve { error }. Sin
   // este chequeo, un envío fallido pasaría como exitoso (y el job no revertiría
@@ -275,6 +276,167 @@ export async function sendDepositLinkEmail(to: string, data: DepositLinkData): P
       ${small('El pago es seguro a través de Mercado Pago. La seña se descuenta del total al momento de tu turno.')}
     `,
       brand,
+    ),
+  );
+}
+
+// ─── Emails de auto-reserva (self-booking) ───────────────────────────────────
+
+export interface BookingEmailData {
+  patientName: string;
+  clinicName: string;
+  when: Date;
+  treatmentName: string | null;
+  durationMinutes: number;
+  manageUrl?: string;
+  replyTo?: string;
+}
+
+function bookingDateLine(when: Date): { fecha: string; hora: string } {
+  const fecha = new Intl.DateTimeFormat('es-AR', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone: REMINDER_TZ,
+  }).format(when);
+  const hora = new Intl.DateTimeFormat('es-AR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: REMINDER_TZ,
+  }).format(when);
+  return { fecha, hora };
+}
+
+// Formato compacto UTC para ICS / Google Calendar: YYYYMMDDTHHMMSSZ.
+function toCalStamp(d: Date): string {
+  return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+}
+
+function googleCalUrl(data: BookingEmailData): string {
+  const end = new Date(data.when.getTime() + data.durationMinutes * 60_000);
+  const text = encodeURIComponent(`${data.treatmentName ?? 'Turno'} — ${data.clinicName}`);
+  const dates = `${toCalStamp(data.when)}/${toCalStamp(end)}`;
+  return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${text}&dates=${dates}`;
+}
+
+function icsAttachment(data: BookingEmailData): { filename: string; content: string } {
+  const end = new Date(data.when.getTime() + data.durationMinutes * 60_000);
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'BEGIN:VEVENT',
+    `DTSTART:${toCalStamp(data.when)}`,
+    `DTEND:${toCalStamp(end)}`,
+    `SUMMARY:${data.treatmentName ?? 'Turno'} — ${data.clinicName}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+  return { filename: 'turno.ics', content: Buffer.from(ics).toString('base64') };
+}
+
+// Paciente: "recibimos tu solicitud" (con link de gestión + agregar a calendario).
+export async function sendBookingReceivedEmail(to: string, data: BookingEmailData): Promise<void> {
+  const { fecha, hora } = bookingDateLine(data.when);
+  const brand = data.clinicName || 'Reserva de turno';
+  const manageLine = data.manageUrl
+    ? p(`Podés ver o cancelar tu turno desde <a href="${data.manageUrl}" style="color:#7C3AED;">este link</a>.`)
+    : '';
+  await sendEmail(
+    to,
+    `Recibimos tu solicitud de turno — ${fecha}`,
+    template(
+      `
+      ${h2('Recibimos tu solicitud')}
+      ${p(`Hola ${data.patientName}, registramos tu pedido de turno para <strong>${data.treatmentName ?? 'tu sesión'}</strong> el <strong>${fecha}</strong> a las <strong>${hora} hs</strong>.`)}
+      ${p('El consultorio la va a revisar y te confirma a la brevedad.')}
+      ${manageLine}
+      ${p(`<a href="${googleCalUrl(data)}" style="color:#7C3AED;">Agendar en Google Calendar</a>`)}
+    `,
+      brand,
+    ),
+    { replyTo: data.replyTo, attachments: [icsAttachment(data)] },
+  );
+}
+
+// Paciente: turno confirmado.
+export async function sendBookingApprovedEmail(to: string, data: BookingEmailData): Promise<void> {
+  const { fecha, hora } = bookingDateLine(data.when);
+  const brand = data.clinicName || 'Turno confirmado';
+  const manageLine = data.manageUrl
+    ? p(`Si necesitás cancelar, usá <a href="${data.manageUrl}" style="color:#7C3AED;">este link</a>.`)
+    : '';
+  await sendEmail(
+    to,
+    `Turno confirmado — ${fecha}`,
+    template(
+      `
+      ${h2('¡Tu turno está confirmado! ✓')}
+      ${p(`Hola ${data.patientName}, te esperamos el <strong>${fecha}</strong> a las <strong>${hora} hs</strong> para <strong>${data.treatmentName ?? 'tu sesión'}</strong>.`)}
+      ${p(`<a href="${googleCalUrl(data)}" style="color:#7C3AED;">Agendar en Google Calendar</a>`)}
+      ${manageLine}
+    `,
+      brand,
+    ),
+    { replyTo: data.replyTo, attachments: [icsAttachment(data)] },
+  );
+}
+
+// Paciente: solicitud rechazada / no se pudo tomar.
+export async function sendBookingRejectedEmail(to: string, data: BookingEmailData): Promise<void> {
+  const { fecha, hora } = bookingDateLine(data.when);
+  const brand = data.clinicName || 'Reserva de turno';
+  await sendEmail(
+    to,
+    'No pudimos confirmar tu turno',
+    template(
+      `
+      ${h2('No pudimos tomar tu turno')}
+      ${p(`Hola ${data.patientName}, lamentablemente no pudimos confirmar el turno que pediste para el <strong>${fecha}</strong> a las <strong>${hora} hs</strong>.`)}
+      ${p('Podés intentar con otro horario desde nuestra página de reservas. ¡Gracias!')}
+    `,
+      brand,
+    ),
+    { replyTo: data.replyTo },
+  );
+}
+
+// Paciente: la solicitud pendiente venció.
+export async function sendBookingExpiredEmail(to: string, data: BookingEmailData): Promise<void> {
+  const { fecha, hora } = bookingDateLine(data.when);
+  const brand = data.clinicName || 'Reserva de turno';
+  await sendEmail(
+    to,
+    'Tu solicitud de turno expiró',
+    template(
+      `
+      ${h2('Tu solicitud expiró')}
+      ${p(`Hola ${data.patientName}, no llegamos a confirmar a tiempo tu pedido para el <strong>${fecha}</strong> a las <strong>${hora} hs</strong>, así que lo dimos de baja.`)}
+      ${p('Si seguís interesada, podés pedir un turno nuevo desde nuestra página. ¡Gracias!')}
+    `,
+      brand,
+    ),
+  );
+}
+
+// Clínica: aviso de nueva solicitud.
+export async function sendBookingRequestToClinicEmail(
+  to: string,
+  data: { clinicName: string; patientName: string; patientPhone: string | null; when: Date; treatmentName: string | null; manageUrl: string },
+): Promise<void> {
+  const { fecha, hora } = bookingDateLine(data.when);
+  const tel = data.patientPhone ? p(`Teléfono: <strong>${data.patientPhone}</strong>`) : '';
+  await sendEmail(
+    to,
+    `Nueva solicitud de turno — ${data.patientName}`,
+    template(
+      `
+      ${h2('Nueva solicitud de turno online')}
+      ${p(`<strong>${data.patientName}</strong> pidió un turno para <strong>${data.treatmentName ?? 'un servicio'}</strong> el <strong>${fecha}</strong> a las <strong>${hora} hs</strong>.`)}
+      ${tel}
+      ${p(`Entrá a <a href="${data.manageUrl}" style="color:#7C3AED;">la agenda</a> para confirmarla o rechazarla.`)}
+    `,
+      data.clinicName || 'Kangu',
     ),
   );
 }

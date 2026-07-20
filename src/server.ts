@@ -14,6 +14,7 @@ import Fastify, {
 import { config } from './config/index.js';
 import { closeAll } from './db/index.js';
 import { logger } from './lib/logger.js';
+import { storageConfigStatus } from './lib/storage.js';
 import { AppError, sendError } from './lib/errors.js';
 import { tenantPlugin } from './lib/tenant.js';
 import { registerJobs } from './jobs/scheduler.js';
@@ -30,6 +31,11 @@ import { packagesRoutes } from './modules/packages/router.js';
 import { packageTemplatesRoutes } from './modules/package-templates/router.js';
 import { treatmentsRoutes } from './modules/treatments/router.js';
 import { appointmentsRoutes } from './modules/appointments/router.js';
+import { bookingRoutes } from './modules/booking/router.js';
+import { teamMembersRoutes } from './modules/team-members/router.js';
+import { galleryRoutes } from './modules/gallery/router.js';
+import { testimonialsRoutes } from './modules/testimonials/router.js';
+import { publicBookingRoutes } from './modules/public-booking/router.js';
 import { salesRoutes } from './modules/sales/router.js';
 import { billingRoutes } from './modules/billing/router.js';
 import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
@@ -158,6 +164,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(
     async (instance: FastifyInstance): Promise<void> => {
       await instance.register(authRoutes);
+      // Auto-reserva pública (sin auth). Resuelve el tenant por booking_slug
+      // dentro de cada handler; NO usa tenantGuard ni el grupo :tenantId.
+      await instance.register(publicBookingRoutes);
 
       await instance.register(
         async (tenantInstance: FastifyInstance): Promise<void> => {
@@ -194,6 +203,10 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(remindersRoutes);
           await tenantInstance.register(mpConnectRoutes);
           await tenantInstance.register(depositsRoutes);
+          await tenantInstance.register(bookingRoutes);
+          await tenantInstance.register(teamMembersRoutes);
+          await tenantInstance.register(galleryRoutes);
+          await tenantInstance.register(testimonialsRoutes);
         },
         { prefix: '/:tenantId' },
       );
@@ -279,6 +292,9 @@ async function start(): Promise<void> {
   try {
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info({ port: config.port }, 'Servidor escuchando');
+    // Estado del storage de imágenes al arrancar (sin exponer secretos): si falta
+    // alguna S3_*, se ve acá directo en el deploy log.
+    app.log.info({ storage: storageConfigStatus() }, 'Config de storage de imágenes');
     const tasks = registerJobs();
 
     // Shutdown ordenado ante SIGTERM/SIGINT (Railway envía SIGTERM en cada

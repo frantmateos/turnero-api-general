@@ -1,5 +1,5 @@
 {
-  "id": "b3cf45c5-bbaf-41bc-a190-6071fb6a0410",
+  "id": "69b93bde-b2b0-4b05-a9a8-245bbfb20f6a",
   "prevId": "98350156-a187-47fe-a397-a84dccfb3d0f",
   "version": "7",
   "dialect": "postgresql",
@@ -325,119 +325,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.tenant_mp_connection": {
-      "name": "tenant_mp_connection",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "mp_user_id": {
-          "name": "mp_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "public_key": {
-          "name": "public_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "access_token_enc": {
-          "name": "access_token_enc",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "refresh_token_enc": {
-          "name": "refresh_token_enc",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "token_expires_at": {
-          "name": "token_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "scope": {
-          "name": "scope",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "connected_at": {
-          "name": "connected_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "revoked_at": {
-          "name": "revoked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "idx_tenant_mp_connection_mp_user_id": {
-          "name": "idx_tenant_mp_connection_mp_user_id",
-          "columns": [
-            {
-              "expression": "mp_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "tenant_mp_connection_tenant_id_tenants_id_fk": {
-          "name": "tenant_mp_connection_tenant_id_tenants_id_fk",
-          "tableFrom": "tenant_mp_connection",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "tenant_mp_connection_tenant_id_unique": {
-          "name": "tenant_mp_connection_tenant_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.tenant_payment_method": {
       "name": "tenant_payment_method",
       "schema": "",
@@ -572,6 +459,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "booking_slug": {
+          "name": "booking_slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "trial_ends_at": {
           "name": "trial_ends_at",
@@ -712,6 +605,13 @@
           "nullsNotDistinct": false,
           "columns": [
             "slug"
+          ]
+        },
+        "tenants_booking_slug_unique": {
+          "name": "tenants_booking_slug_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "booking_slug"
           ]
         }
       },
