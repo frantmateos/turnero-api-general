@@ -122,11 +122,14 @@ export async function getForAppointment(db: TenantDb, appointmentId: string): Pr
 }
 
 // Crea (o reutiliza) un link de pago de seña por MercadoPago para un turno.
+// `opts.backUrl` permite redirigir a otra pantalla al volver de MP (p.ej. la
+// página pública de gestión, en el pay-to-book de la auto-reserva).
 export async function createLink(
   tenantId: string,
   db: TenantDb,
   appointmentId: string,
   log: FastifyBaseLogger,
+  opts: { backUrl?: string; expiryMinutes?: number } = {},
 ): Promise<DepositView> {
   const appt = await repo.appointmentForDeposit(db, appointmentId);
   if (!appt) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
@@ -150,7 +153,10 @@ export async function createLink(
   // Token del tenant (lanza MP_NOT_LINKED si no vinculó su cuenta).
   const token = await getValidAccessToken(tenantId);
 
-  const expiresAt = new Date(Date.now() + policy.expiryMinutes * 60_000);
+  // El HOLD de pay-to-book usa un expiry corto (opts.expiryMinutes) para no
+  // bloquear el cupo si el cliente abandona el pago; la seña sobre un turno ya
+  // existente usa el expiry configurado (link para pagar en diferido).
+  const expiresAt = new Date(Date.now() + (opts.expiryMinutes ?? policy.expiryMinutes) * 60_000);
   const deposit = await repo.insertDeposit(db, {
     appointmentId,
     provider: 'mercadopago',
@@ -171,7 +177,7 @@ export async function createLink(
     title: `Seña - ${appt.treatmentName}`,
     externalReference,
     notificationUrl: `${config.apiUrl}/webhooks/mp-deposits?tid=${tenantId}&did=${deposit.id}`,
-    backUrl: `${config.appUrl}/${tenantId}/agenda?deposit=paid`,
+    backUrl: opts.backUrl ?? `${config.appUrl}/${tenantId}/agenda?deposit=paid`,
     expiresAtIso: expiresAt.toISOString(),
   });
 
@@ -292,6 +298,17 @@ export async function refund(
 // Expira una seña online vencida (link no pagado). Usado por el job.
 export async function expire(db: TenantDb, deposit: AppointmentDeposit, log: FastifyBaseLogger): Promise<void> {
   if (deposit.status !== 'pending') return;
+  // HOLD de auto-reserva no pagado → liberar el cupo borrando el turno (la seña
+  // 'expired' cascadea). Si no era un HOLD, es una seña sobre un turno existente:
+  // solo se expira el link.
+  const released = await repo.releaseBookingHold(db, deposit.appointmentId);
+  if (released) {
+    log.info(
+      { depositId: deposit.id, appointmentId: deposit.appointmentId },
+      'HOLD de auto-reserva liberado por seña vencida',
+    );
+    return;
+  }
   await repo.setStatus(db, deposit.id, 'expired');
   await repo.setAppointmentDepositMeta(db, deposit.appointmentId, { status: 'expired' });
   log.info({ depositId: deposit.id }, 'Seña expirada');

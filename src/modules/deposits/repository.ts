@@ -205,11 +205,31 @@ export async function markApprovedAtomic(
           WHEN ${appointments.amountPaid} + ${data.amount}::numeric >= ${appointments.price} THEN 'paid'
           ELSE 'partial'
         END`,
+        // Pay-to-book: si el turno era un HOLD de auto-reserva (payment_pending),
+        // el pago lo confirma. El pago reemplaza la aprobación manual.
+        bookingStatus: sql`CASE WHEN ${appointments.bookingStatus} = 'payment_pending' THEN 'approved' ELSE ${appointments.bookingStatus} END`,
       })
       .where(eq(appointments.id, data.appointmentId));
 
     return true;
   });
+}
+
+// Libera el cupo de un HOLD de auto-reserva no pagado: borra el turno si sigue en
+// 'payment_pending' y sin pagos (la seña 'expired' cascadea). Devuelve true si lo
+// liberó. No toca turnos ya confirmados ni turnos del staff.
+export async function releaseBookingHold(db: TenantDb, appointmentId: string): Promise<boolean> {
+  const [row] = await db
+    .delete(appointments)
+    .where(
+      and(
+        eq(appointments.id, appointmentId),
+        eq(appointments.bookingStatus, 'payment_pending'),
+        sql`${appointments.amountPaid} = 0`,
+      ),
+    )
+    .returning({ id: appointments.id });
+  return Boolean(row);
 }
 
 export async function setStatus(db: TenantDb, depositId: string, status: string): Promise<void> {

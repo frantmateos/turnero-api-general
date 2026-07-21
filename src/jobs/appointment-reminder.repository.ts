@@ -33,6 +33,7 @@ export async function findAppointmentsToRemind(client: Sql): Promise<ReminderCan
     LEFT JOIN employees e ON e.id = a.employee_id
     WHERE a.attendance = 'expected'
       AND a.booking_status <> 'pending'
+      AND a.cancelled_at IS NULL
       AND a.reminder_sent_at IS NULL
       AND c.email IS NOT NULL
       AND c.email <> ''

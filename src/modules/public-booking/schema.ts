@@ -8,6 +8,8 @@ const PublicTreatment = Type.Object({
   name: Type.String(),
   durationMinutes: Type.Integer(),
   price: Type.String(),
+  // Monto de seña a pagar al reservar (pay-to-book). null = sin seña.
+  depositAmount: Nullable(Type.String()),
 });
 
 export const ClinicResponse = DataResponse(
@@ -15,6 +17,8 @@ export const ClinicResponse = DataResponse(
     clinicName: Type.String(),
     operatorRequired: Type.Boolean(),
     showPrices: Type.Boolean(),
+    // true si la reserva online exige pagar seña (MP vinculado + pay-to-book on).
+    depositRequired: Type.Boolean(),
     address: Type.String(),
     welcomeText: Type.String(),
     instagram: Type.String(),
@@ -118,8 +122,14 @@ export const CreateBookingBody = Type.Object({
 });
 export const CreateBookingResponse = DataResponse(
   Type.Object({
-    status: Type.Union([Type.Literal('pending'), Type.Literal('approved')]),
+    status: Type.Union([
+      Type.Literal('pending'),
+      Type.Literal('approved'),
+      Type.Literal('payment_pending'),
+    ]),
     manageToken: Type.String(),
+    // Presente solo en pay-to-book: link de MercadoPago para pagar la seña.
+    initPoint: Type.Optional(Type.String()),
   }),
 );
 

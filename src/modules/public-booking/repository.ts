@@ -42,6 +42,9 @@ export interface BookableTreatment {
   durationMinutes: number;
   price: string;
   maxConcurrent: number | null;
+  // Override de seña por servicio (para el pay-to-book de la auto-reserva).
+  depositMode: string | null;
+  depositValue: string | null;
 }
 
 // Tratamientos activos ofrecibles. Si `allowed` es una lista, se filtra por ella.
@@ -61,6 +64,8 @@ export async function listBookableTreatments(
       durationMinutes: treatments.durationMinutes,
       price: treatments.price,
       maxConcurrent: treatments.maxConcurrent,
+      depositMode: treatments.depositMode,
+      depositValue: treatments.depositValue,
     })
     .from(treatments)
     .where(and(...conds))
@@ -78,6 +83,8 @@ export async function treatmentById(
       durationMinutes: treatments.durationMinutes,
       price: treatments.price,
       maxConcurrent: treatments.maxConcurrent,
+      depositMode: treatments.depositMode,
+      depositValue: treatments.depositValue,
     })
     .from(treatments)
     .where(and(eq(treatments.id, id), eq(treatments.active, true)))
@@ -109,6 +116,7 @@ export async function occupiedForDay(
 ): Promise<OccupiedInterval[]> {
   const conds = [
     ne(appointments.attendance, 'absent'),
+    isNull(appointments.cancelledAt),
     gte(appointments.datetime, dayStart),
     lt(appointments.datetime, dayEnd),
   ];
@@ -237,7 +245,7 @@ export async function insertBookingAppointment(
     durationMinutes: number;
     price: string;
     notes: string | null;
-    bookingStatus: 'pending' | 'approved';
+    bookingStatus: 'pending' | 'approved' | 'payment_pending';
   },
 ): Promise<string> {
   const [row] = await db

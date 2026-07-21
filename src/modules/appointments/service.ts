@@ -6,6 +6,8 @@ import { resolveRange } from '../../lib/date-range.js';
 import type { TenantDb } from '../../db/index.js';
 import { ensureCashRegisterOpenToday } from '../cash-register/service.js';
 import { use as usePackage, release as releasePackage } from '../packages/service.js';
+import * as depositsRepo from '../deposits/repository.js';
+import { refund as refundDeposit } from '../deposits/service.js';
 import * as repo from './repository.js';
 import type {
   CreateAppointmentBody,
@@ -279,7 +281,49 @@ export async function deletePayment(
   return getByIdFull(db, appointmentId);
 }
 
-export async function deleteAppointment(db: TenantDb, id: string): Promise<void> {
+// Qué hacer con una seña ya cobrada al cancelar el turno. 'refund' devuelve la
+// plata en MercadoPago y elimina el turno; 'retain' la conserva como ingreso y
+// hace soft-cancel (el turno sale de la agenda pero queda el registro).
+export type DepositAction = 'refund' | 'retain';
+
+export async function deleteAppointment(
+  tenantId: string,
+  db: TenantDb,
+  id: string,
+  opts: { depositAction?: DepositAction },
+  log: FastifyBaseLogger,
+): Promise<void> {
+  // Si el turno tiene una seña aprobada hay que decidir qué pasa con esa plata
+  // antes de tocar el turno. Sin decisión explícita, cortamos (el front muestra
+  // el modal de "reembolsar / retener").
+  const deposit = await depositsRepo.latestByAppointment(db, id);
+  const hasApprovedDeposit = deposit?.status === 'approved';
+
+  if (hasApprovedDeposit) {
+    if (!opts.depositAction) {
+      throw Errors.conflict(
+        'El turno tiene una seña cobrada: indicá si reembolsarla o retenerla',
+        'DEPOSIT_DECISION_REQUIRED',
+      );
+    }
+
+    if (opts.depositAction === 'retain') {
+      // Conservar la seña como ingreso → soft-cancel (no se puede hard-delete un
+      // turno con cobro; borraría el registro del ingreso y la auditoría MP).
+      const cancelled = await repo.softCancel(db, id);
+      if (!cancelled) {
+        const existing = await repo.findRaw(db, id);
+        if (!existing) throw Errors.notFound('Turno no encontrado', 'APPOINTMENT_NOT_FOUND');
+        // Ya estaba cancelado: idempotente.
+      }
+      log.info({ appointmentId: id, depositId: deposit!.id }, 'Turno cancelado reteniendo la seña');
+      return;
+    }
+
+    // refund: devuelve en MP + reversa (deja amountPaid=0) y luego hard-delete.
+    await refundDeposit(tenantId, db, deposit!.id, log);
+  }
+
   // Delete + devolución de sesión en una sola transacción.
   await db.transaction(async (tx) => {
     const row = await repo.remove(tx, id);

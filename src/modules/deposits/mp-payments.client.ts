@@ -89,7 +89,11 @@ export async function createPreference(token: string, input: CreatePreferenceInp
       external_reference: input.externalReference,
       notification_url: input.notificationUrl,
       back_urls: { success: input.backUrl, pending: input.backUrl, failure: input.backUrl },
-      auto_return: 'approved',
+      // auto_return exige que back_urls.success sea una URL pública válida; con un
+      // back_url localhost (dev) MP la rechaza. Solo lo pedimos cuando es https
+      // (producción, o un back_url tuneleado): en local el comprador vuelve al
+      // sitio manualmente, el pago y el webhook igual se procesan.
+      ...(input.backUrl.startsWith('https://') ? { auto_return: 'approved' } : {}),
       expires: true,
       expiration_date_to: input.expiresAtIso,
       marketplace_fee: 0,

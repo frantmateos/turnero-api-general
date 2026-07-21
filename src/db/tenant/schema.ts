@@ -4,6 +4,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   numeric,
   pgTable,
   text,
@@ -166,8 +167,10 @@ export const appointments = pgTable('appointments', {
   source: text('source').$type<'staff' | 'self_booking'>().default('staff').notNull(),
   // Flujo de aprobación de la auto-reserva. Los turnos del staff son 'approved'.
   // Los auto-reservados nacen 'pending' hasta que el staff los aprueba/rechaza.
+  // 'payment_pending' = HOLD de pay-to-book: ocupa el cupo hasta que se paga la
+  // seña (ahí pasa a 'approved') o vence (se libera el cupo).
   bookingStatus: text('booking_status')
-    .$type<'pending' | 'approved' | 'rejected'>()
+    .$type<'pending' | 'approved' | 'rejected' | 'payment_pending'>()
     .default('approved')
     .notNull(),
   // Cuándo se envió el recordatorio por email (NULL = no enviado). Idempotencia.
@@ -180,6 +183,9 @@ export const appointments = pgTable('appointments', {
   // none | pending | paid | refunded | expired
   depositStatus: text('deposit_status').default('none').notNull(),
   depositAmount: numeric('deposit_amount', { precision: 10, scale: 2 }),
+  // Cancelación limpia del turno (distinta de attendance='absent'/no-show): sale
+  // de la agenda y libera el cupo, pero conserva el registro y la seña cobrada.
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -500,6 +506,67 @@ export const bookingConsents = pgTable('booking_consents', {
   createdAt: timestamptz('created_at').defaultNow().notNull(),
 });
 
+// ── Ficha clínica configurable (anamnesis) ───────────────────────────────────
+// La plantilla define secciones y campos; cada cliente guarda respuestas por
+// field.key. Ver migración 0025 y el módulo client-records.
+
+export type RecordFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'date'
+  | 'boolean'
+  | 'select'
+  | 'multiselect';
+
+export interface RecordField {
+  key: string;
+  label: string;
+  type: RecordFieldType;
+  required?: boolean;
+  options?: string[]; // solo para select / multiselect
+}
+
+export interface RecordSection {
+  key: string;
+  label: string;
+  fields: RecordField[];
+}
+
+export interface TemplateDoc {
+  sections: RecordSection[];
+}
+
+export const clientRecordTemplates = pgTable('client_record_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  sourcePreset: text('source_preset'),
+  schema: jsonb('schema').$type<TemplateDoc>().default({ sections: [] }).notNull(),
+  version: integer('version').default(1).notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+  updatedAt: timestamptz('updated_at').defaultNow().notNull(),
+});
+
+export const clientRecords = pgTable(
+  'client_records',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    clientId: uuid('client_id')
+      .references(() => clients.id, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    templateId: uuid('template_id').references(() => clientRecordTemplates.id, {
+      onDelete: 'set null',
+    }),
+    templateVersion: integer('template_version'),
+    data: jsonb('data').$type<Record<string, unknown>>().default({}).notNull(),
+    updatedAt: timestamptz('updated_at').defaultNow().notNull(),
+    updatedBy: uuid('updated_by'), // user UUID (schema global, sin FK)
+  },
+  (t) => [index('idx_client_records_client').on(t.clientId)],
+);
+
 export type Employee = typeof employees.$inferSelect;
 export type Treatment = typeof treatments.$inferSelect;
 export type Client = typeof clients.$inferSelect;
@@ -529,3 +596,5 @@ export type BookingManageToken = typeof bookingManageTokens.$inferSelect;
 export type BookingConsent = typeof bookingConsents.$inferSelect;
 export type TreatmentRoom = typeof treatmentRooms.$inferSelect;
 export type ClinicHours = typeof clinicHours.$inferSelect;
+export type ClientRecordTemplate = typeof clientRecordTemplates.$inferSelect;
+export type ClientRecord = typeof clientRecords.$inferSelect;

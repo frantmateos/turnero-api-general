@@ -156,11 +156,25 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
       preHandler: tenantGuard,
       schema: {
         params: IdParam,
-        response: { 204: Type.Null(), 404: ErrorResponse, 409: ErrorResponse },
+        // `deposit` decide qué hacer con una seña ya cobrada: reembolsarla
+        // (devuelve en MP + elimina) o retenerla (soft-cancel). Si el turno tiene
+        // seña y no se manda, el service responde 409 DEPOSIT_DECISION_REQUIRED.
+        querystring: Type.Object({
+          deposit: Type.Optional(
+            Type.Union([Type.Literal('refund'), Type.Literal('retain')]),
+          ),
+        }),
+        response: { 204: Type.Null(), 404: ErrorResponse, 409: ErrorResponse, 502: ErrorResponse },
       },
     },
     async (req, reply) => {
-      await service.deleteAppointment(requireTenantDb(req), req.params.id);
+      await service.deleteAppointment(
+        req.tenant!.id,
+        requireTenantDb(req),
+        req.params.id,
+        { depositAction: req.query.deposit },
+        req.log,
+      );
       return reply.status(204).send(null);
     },
   );
