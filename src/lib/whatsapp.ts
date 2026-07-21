@@ -1,5 +1,6 @@
 import { config } from '../config/index.js';
 import { moduleLogger } from './logger.js';
+import { normalizePhoneForWhatsApp } from './phone.js';
 
 const log = moduleLogger('whatsapp');
 
@@ -291,6 +292,76 @@ export async function sendAppointmentReminder(
     no: encodeButtonPayload({ ...buttonContext, reply: 'no' }),
   });
   return postMessage(body);
+}
+
+// ─── Link de pago de seña ─────────────────────────────────────────────────────
+
+// Plantilla UTILITY para mandar el link de seña. El link va en el cuerpo (Meta
+// lo linkea automáticamente); no lleva botones. Debe estar creada y APROBADA en
+// Meta con este nombre y 5 variables en este orden. El cuerpo NO puede terminar
+// en variable (por eso cierra con texto fijo).
+// Variables: 1 cliente · 2 servicio · 3 monto · 4 clínica · 5 link
+export const DEPOSIT_LINK_TEMPLATE = {
+  metaName: 'deposit_link',
+  language: 'es_AR',
+} as const;
+
+export interface DepositLinkWhatsappData {
+  link: string;
+  amount: string; // "15000.00"
+  clinicName: string;
+  clientName: string;
+  treatmentName: string;
+  countryCode?: string;
+}
+
+// Exportado para tests: arma el body del POST /messages sin efectos.
+export function buildDepositLinkRequestBody(
+  toPhone: string,
+  data: DepositLinkWhatsappData,
+): Record<string, unknown> {
+  const amount = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' }).format(
+    Number(data.amount) || 0,
+  );
+  return {
+    messaging_product: 'whatsapp',
+    to: toPhone,
+    type: 'template',
+    template: {
+      name: DEPOSIT_LINK_TEMPLATE.metaName,
+      language: { code: DEPOSIT_LINK_TEMPLATE.language },
+      components: [
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: data.clientName || 'Hola' },
+            { type: 'text', text: data.treatmentName || 'tu turno' },
+            { type: 'text', text: amount },
+            { type: 'text', text: data.clinicName || 'nuestro consultorio' },
+            { type: 'text', text: data.link },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+/**
+ * Envía el link de pago de seña por WhatsApp (plantilla UTILITY). Normaliza el
+ * teléfono; lanza WhatsAppSendError si no está configurado o el número es inválido.
+ */
+export async function sendDepositLinkWhatsapp(
+  rawPhone: string,
+  data: DepositLinkWhatsappData,
+): Promise<string> {
+  if (!isWhatsAppConfigured()) {
+    throw new WhatsAppSendError('WhatsApp no configurado', undefined, false);
+  }
+  const to = normalizePhoneForWhatsApp(rawPhone, data.countryCode);
+  if (!to) {
+    throw new WhatsAppSendError('Teléfono inválido', 100, true);
+  }
+  return postMessage(buildDepositLinkRequestBody(to, data));
 }
 
 /**

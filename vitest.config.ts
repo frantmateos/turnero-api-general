@@ -18,6 +18,9 @@ export default defineConfig({
       WHATSAPP_PHONE_NUMBER_ID: '',
       WHATSAPP_APP_SECRET: '',
       WHATSAPP_WEBHOOK_VERIFY_TOKEN: 'test-verify-token',
+      // Clave de cifrado de tokens (32 bytes base64) para ejercitar lib/crypto
+      // y el flujo de MercadoPago Connect en tests.
+      DEPOSITS_TOKEN_ENC_KEY: 'lelxlN9bLXRy1S5GxV2zcjuBR5GES/7gPsbHndM/DNY=',
       // Sin Resend los tests no envían emails reales (el OTP de reserva se
       // valida vía devCode que el endpoint devuelve fuera de producción).
       RESEND_API_KEY: '',

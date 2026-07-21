@@ -79,12 +79,12 @@ function baseSelect(db: TenantDb) {
 }
 
 export function list(db: TenantDb, filters: { date?: string; from?: string; to?: string }) {
-  const conds: SQL[] = [];
+  // Los turnos cancelados (soft-cancel) no aparecen en la agenda activa.
+  const conds: SQL[] = [isNull(appointments.cancelledAt)];
   if (filters.date) conds.push(...dayRange(appointments.datetime, filters.date));
   conds.push(...dateRange(appointments.datetime, filters.from, filters.to));
 
-  const query = baseSelect(db);
-  return (conds.length ? query.where(and(...conds)) : query).orderBy(appointments.datetime);
+  return baseSelect(db).where(and(...conds)).orderBy(appointments.datetime);
 }
 
 export async function findDetailed(db: TenantDb, id: string) {
@@ -198,6 +198,17 @@ export async function remove(db: TenantDbOrTx, id: string): Promise<Appointment 
   return row;
 }
 
+// Soft-cancel: marca el turno como cancelado (sale de la agenda, libera el cupo)
+// conservando el registro y la seña cobrada. Solo aplica a turnos activos.
+export async function softCancel(db: TenantDbOrTx, id: string): Promise<Appointment | undefined> {
+  const [row] = await db
+    .update(appointments)
+    .set({ cancelledAt: new Date() })
+    .where(and(eq(appointments.id, id), isNull(appointments.cancelledAt)))
+    .returning();
+  return row;
+}
+
 // Detects room overlap: an existing appointment (not absent) in the same room
 // whose range [start, end) crosses [start, end).
 export async function hasOverlap(
@@ -207,6 +218,7 @@ export async function hasOverlap(
   const conds: SQL[] = [
     eq(appointments.room, params.room),
     ne(appointments.attendance, 'absent'),
+    isNull(appointments.cancelledAt),
     sql`${appointments.datetime} < ${params.end.toISOString()}`,
     sql`${appointments.datetime} + make_interval(mins => ${appointments.durationMinutes}) > ${params.start.toISOString()}`,
   ];

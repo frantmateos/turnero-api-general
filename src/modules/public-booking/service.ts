@@ -14,6 +14,9 @@ import { Errors } from '../../lib/errors.js';
 import { normalizePhoneForWhatsApp } from '../../lib/phone.js';
 import { lookupTenantByBookingSlug } from '../../lib/tenant.js';
 import { readBookingConfig, type BookingConfig } from '../booking/config.js';
+import { findActiveByTenantId } from '../mp-connect/repository.js';
+import { computeDeposit, createLink as createDepositLink, parsePolicy } from '../deposits/service.js';
+import { readDepositSettings, releaseBookingHold } from '../deposits/repository.js';
 import * as productsRepo from '../products/repository.js';
 import * as teamRepo from '../team-members/repository.js';
 import * as galleryRepo from '../gallery/repository.js';
@@ -30,6 +33,11 @@ import { dayBounds, timeToMinutes, weekdayOf } from './time.js';
 const log = moduleLogger('public-booking');
 
 const MANAGE_TOKEN_TTL_MS = 90 * 24 * 60 * 60_000;
+
+// Ventana para pagar la seña en el pay-to-book. El turno queda como HOLD (ocupa
+// el cupo) durante este tiempo; si no se paga, el job de conciliación lo libera.
+// Corto a propósito: no queremos bloquear un horario por un pago abandonado.
+const HOLD_EXPIRY_MINUTES = 30;
 
 export const CONSENT_VERSION = '2026-07-v1';
 export const CONSENT_TEXT =
@@ -67,16 +75,40 @@ function treatmentAllowed(cfg: BookingConfig, treatmentId: string): boolean {
   return cfg.allowedTreatments === 'all' || cfg.allowedTreatments.includes(treatmentId);
 }
 
-export async function getClinic(db: TenantDb, cfg: BookingConfig) {
+export async function getClinic(tenantId: string, db: TenantDb, cfg: BookingConfig) {
   const [clinicName, treatments, hoursRows] = await Promise.all([
     repo.getSettingValue(db, 'clinic_name'),
     repo.listBookableTreatments(db, cfg.allowedTreatments),
     repo.getClinicHours(db),
   ]);
+
+  // Pay-to-book: si está activo y MercadoPago vinculado, calculamos la seña de
+  // cada servicio para mostrarla en el flujo (el monto no puede quedar oculto).
+  const depositRequired = cfg.depositRequired && (await findActiveByTenantId(tenantId)) != null;
+  const policy = depositRequired ? parsePolicy(await readDepositSettings(db)) : null;
+  const depositFor = (t: (typeof treatments)[number]): string | null => {
+    if (!policy) return null;
+    const amount = computeDeposit(policy, {
+      price: t.price,
+      treatmentDepositMode: t.depositMode,
+      treatmentDepositValue: t.depositValue,
+    });
+    return amount != null && amount > 0 ? amount.toFixed(2) : null;
+  };
+
+  const publicTreatments = treatments.map((t) => ({
+    id: t.id,
+    name: t.name,
+    durationMinutes: t.durationMinutes,
+    price: t.price,
+    depositAmount: depositFor(t),
+  }));
+
   return {
     clinicName: clinicName || 'Consultorio',
     operatorRequired: cfg.operatorRequired,
     showPrices: cfg.showPrices,
+    depositRequired,
     address: cfg.address,
     welcomeText: cfg.welcomeText,
     instagram: cfg.instagram,
@@ -97,7 +129,9 @@ export async function getClinic(db: TenantDb, cfg: BookingConfig) {
       startTime: h.startTime.slice(0, 5),
       endTime: h.endTime.slice(0, 5),
     })),
-    treatments: cfg.showPrices ? treatments : treatments.map((t) => ({ ...t, price: '' })),
+    treatments: cfg.showPrices
+      ? publicTreatments
+      : publicTreatments.map((t) => ({ ...t, price: '', depositAmount: null })),
   };
 }
 
@@ -294,7 +328,13 @@ export async function createBooking(
     ip: string | null;
     userAgent: string | null;
   },
-): Promise<{ appointmentId: string; manageToken: string; status: 'pending' | 'approved' }> {
+): Promise<{
+  appointmentId: string;
+  manageToken: string;
+  status: 'pending' | 'approved' | 'payment_pending';
+  // Link de pago de MercadoPago cuando la reserva requiere seña (pay-to-book).
+  initPoint?: string;
+}> {
   if (!params.consent) {
     throw Errors.badRequest('Falta aceptar el tratamiento de datos', 'CONSENT_REQUIRED');
   }
@@ -340,9 +380,25 @@ export async function createBooking(
     );
   }
 
-  // Modo de aprobación: instant / auto para conocidas / manual.
-  const status: 'pending' | 'approved' =
-    cfg.approvalMode === 'instant'
+  // Pay-to-book: la reserva exige seña si el tenant lo activó, tiene MercadoPago
+  // vinculado, y el servicio tiene una seña > 0. En ese caso el turno nace como
+  // HOLD (payment_pending): ocupa el cupo pero se confirma recién al pagar.
+  let depositAmount: number | null = null;
+  if (cfg.depositRequired && (await findActiveByTenantId(tenant.id))) {
+    const policy = parsePolicy(await readDepositSettings(db));
+    depositAmount = computeDeposit(policy, {
+      price: treatment.price,
+      treatmentDepositMode: treatment.depositMode,
+      treatmentDepositValue: treatment.depositValue,
+    });
+  }
+  const payToBook = depositAmount != null && depositAmount > 0;
+
+  // Modo de aprobación: instant / auto para conocidas / manual. Con pay-to-book
+  // el pago es la confirmación, así que el turno arranca en payment_pending.
+  const status: 'pending' | 'approved' | 'payment_pending' = payToBook
+    ? 'payment_pending'
+    : cfg.approvalMode === 'instant'
       ? 'approved'
       : cfg.approvalMode === 'new_clients_only' && client.existed
         ? 'approved'
@@ -387,6 +443,28 @@ export async function createBooking(
     throw err;
   }
 
+  // Pay-to-book: generar el link de pago. Si falla, se libera el HOLD (no dejamos
+  // un cupo reservado sin forma de pagarlo) y se propaga el error.
+  if (payToBook) {
+    const manageUrl = tenant.bookingSlug
+      ? `${config.appUrl}/reservar/${tenant.bookingSlug}/gestionar/${manageToken}`
+      : `${config.appUrl}/${tenant.id}/agenda`;
+    let initPoint: string;
+    try {
+      const link = await createDepositLink(tenant.id, db, appointmentId, log, {
+        backUrl: manageUrl,
+        expiryMinutes: HOLD_EXPIRY_MINUTES,
+      });
+      initPoint = link.initPoint!;
+    } catch (err) {
+      await releaseBookingHold(db, appointmentId).catch(() => {});
+      log.warn({ err, appointmentId }, 'No se pudo generar el link de seña: HOLD liberado');
+      throw err;
+    }
+    // Sin emails todavía: el turno se confirma (y se avisa) recién al pagar.
+    return { appointmentId, manageToken, status, initPoint };
+  }
+
   // Notificaciones best-effort: no bloquean ni fallan la reserva.
   void notifyOnCreate(tenant, db, cfg, {
     status,
@@ -408,7 +486,7 @@ async function notifyOnCreate(
   db: TenantDb,
   cfg: BookingConfig,
   data: {
-    status: 'pending' | 'approved';
+    status: 'pending' | 'approved' | 'payment_pending';
     patientEmail: string | null;
     patientName: string;
     patientPhone: string | null;

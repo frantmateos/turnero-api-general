@@ -23,6 +23,7 @@ import './types/index.js';
 import { authRoutes } from './modules/auth/router.js';
 import { cashRegisterRoutes } from './modules/cash-register/router.js';
 import { clientsRoutes } from './modules/clients/router.js';
+import { clientRecordsRoutes } from './modules/client-records/router.js';
 import { settingsRoutes } from './modules/settings/router.js';
 import { employeesRoutes } from './modules/employees/router.js';
 import { productsRoutes } from './modules/products/router.js';
@@ -41,6 +42,9 @@ import { billingRoutes } from './modules/billing/router.js';
 import { mercadopagoWebhookRoutes } from './modules/billing/webhook.js';
 import { whatsappWebhookRoutes } from './modules/reminders/webhook.js';
 import { remindersRoutes } from './modules/reminders/router.js';
+import { mpConnectRoutes, mpConnectPublicRoutes } from './modules/mp-connect/router.js';
+import { depositsRoutes } from './modules/deposits/router.js';
+import { mpDepositsWebhookRoutes } from './modules/deposits/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -146,6 +150,14 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Webhook público de WhatsApp (estados de entrega + respuestas de botón).
   await app.register(whatsappWebhookRoutes);
 
+  // Callback OAuth de MercadoPago Connect (vinculación de cuenta del tenant) —
+  // público, fuera de /api/v1.
+  await app.register(mpConnectPublicRoutes);
+
+  // Webhook público de pagos de seña (app OAuth Connect) — SEPARADO del de
+  // billing (otro endpoint, otro secret).
+  await app.register(mpDepositsWebhookRoutes);
+
   if (config.googleClientId && config.googleClientSecret) {
     await registerGoogleOAuth(app);
   }
@@ -180,6 +192,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(employeesRoutes);
           await tenantInstance.register(treatmentsRoutes);
           await tenantInstance.register(clientsRoutes);
+          await tenantInstance.register(clientRecordsRoutes);
           await tenantInstance.register(packagesRoutes);
           await tenantInstance.register(packageTemplatesRoutes);
           await tenantInstance.register(appointmentsRoutes);
@@ -190,6 +203,8 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(settingsRoutes);
           await tenantInstance.register(billingRoutes);
           await tenantInstance.register(remindersRoutes);
+          await tenantInstance.register(mpConnectRoutes);
+          await tenantInstance.register(depositsRoutes);
           await tenantInstance.register(bookingRoutes);
           await tenantInstance.register(teamMembersRoutes);
           await tenantInstance.register(galleryRoutes);

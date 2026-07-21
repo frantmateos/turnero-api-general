@@ -60,6 +60,25 @@ function mpVar(name: string): string | undefined {
   return nodeEnv === 'production' ? required(name) : optional(name);
 }
 
+// Clave para cifrar en reposo los tokens OAuth de MercadoPago Connect de cada
+// tenant (AES-256-GCM en lib/crypto). Debe ser 32 bytes en base64. En prod es
+// obligatoria; en dev/test es opcional (sin ella, el cifrado de tokens lanza y
+// la vinculación de cuentas queda deshabilitada, patrón Resend/WhatsApp).
+function validatedDepositsEncKey(): Buffer | undefined {
+  const raw = nodeEnv === 'production' ? required('DEPOSITS_TOKEN_ENC_KEY') : optional('DEPOSITS_TOKEN_ENC_KEY');
+  if (!raw) return undefined;
+  let key: Buffer;
+  try {
+    key = Buffer.from(raw, 'base64');
+  } catch {
+    throw new Error('DEPOSITS_TOKEN_ENC_KEY debe ser base64 válido de 32 bytes');
+  }
+  if (key.length !== 32) {
+    throw new Error('DEPOSITS_TOKEN_ENC_KEY debe decodificar a exactamente 32 bytes (AES-256)');
+  }
+  return key;
+}
+
 // Monto mensual del plan (ARS) que se cobra en la suscripción. Se lee de env
 // para no hardcodearlo: un valor de prueba hardcodeado ya llegó a producción
 // una vez (cargos de $500 que el antifraude de MP marcaba como card-testing).
@@ -127,6 +146,19 @@ export const config = {
   mpAccessToken: mpVar('MP_ACCESS_TOKEN'),
   mpWebhookSecret: mpVar('MP_WEBHOOK_SECRET'),
   mpPlanAmountArs: validatedPlanAmount(),
+  // MercadoPago Connect (OAuth) — la app con la que cada tenant vincula SU
+  // cuenta MP para cobrar señas a sus pacientes. Es una app DISTINTA de la de
+  // billing (que cobra la suscripción SaaS con el token de plataforma).
+  mpConnectClientId: optional('MP_CONNECT_CLIENT_ID'),
+  mpConnectClientSecret: optional('MP_CONNECT_CLIENT_SECRET'),
+  // URI de callback OAuth (debe coincidir EXACTO con la registrada en la app de
+  // MP). Default: la URL pública de la API + /mp-connect/callback.
+  mpConnectRedirectUri: optional('MP_CONNECT_REDIRECT_URI'),
+  // Secret del webhook de pagos de seña — SEPARADO de mpWebhookSecret (billing),
+  // porque el webhook de la app Connect es otro endpoint con otra firma.
+  mpDepositsWebhookSecret: optional('MP_DEPOSITS_WEBHOOK_SECRET'),
+  // Clave AES-256-GCM (base64, 32 bytes) para cifrar los tokens OAuth por tenant.
+  depositsTokenEncKey: validatedDepositsEncKey(),
   // WhatsApp Cloud API (Meta) — todas opcionales: sin ellas los recordatorios
   // por WhatsApp quedan deshabilitados a nivel plataforma (patrón Resend).
   whatsappAccessToken: optional('WHATSAPP_ACCESS_TOKEN'),

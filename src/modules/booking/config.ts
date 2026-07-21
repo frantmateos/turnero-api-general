@@ -33,6 +33,9 @@ export interface BookingConfig {
   showPrices: boolean;
   pendingExpiryHours: number;
   autoblockNoshows: number; // 0 = off
+  // Pay-to-book: si true, el cliente debe pagar la seña para confirmar la reserva
+  // online (requiere MercadoPago vinculado + seña configurada en el servicio).
+  depositRequired: boolean;
   // Presentación de la página pública.
   address: string;
   welcomeText: string;
@@ -78,6 +81,7 @@ export const BOOKING_SETTING_KEYS = [
   'booking_show_prices',
   'booking_pending_expiry_hours',
   'booking_autoblock_noshows',
+  'booking_deposit_required',
   'booking_address',
   'booking_welcome_text',
   'booking_instagram',
@@ -115,6 +119,7 @@ export const BOOKING_CONFIG_DEFAULTS: BookingConfig = {
   showPrices: true,
   pendingExpiryHours: 48,
   autoblockNoshows: 0,
+  depositRequired: false,
   address: '',
   welcomeText: '',
   instagram: '',
@@ -248,6 +253,7 @@ export async function readBookingConfig(db: TenantDb): Promise<BookingConfig> {
     showPrices: parseBool(map['booking_show_prices'], d.showPrices),
     pendingExpiryHours: parseInt10(map['booking_pending_expiry_hours'], d.pendingExpiryHours),
     autoblockNoshows: parseInt10(map['booking_autoblock_noshows'], d.autoblockNoshows),
+    depositRequired: parseBool(map['booking_deposit_required'], d.depositRequired),
     address: map['booking_address'] ?? d.address,
     welcomeText: map['booking_welcome_text'] ?? d.welcomeText,
     instagram: map['booking_instagram'] ?? d.instagram,

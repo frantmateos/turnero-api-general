@@ -32,8 +32,8 @@ export async function publicBookingRoutes(app: FastifyInstance): Promise<void> {
     '/public/:slug/clinic',
     { config: rl(60), schema: { params: SlugParam, response: { 200: ClinicResponse, 404: ErrorResponse } } },
     async (req) => {
-      const { db, cfg } = await service.loadContext(req.params.slug);
-      return { data: await service.getClinic(db, cfg) };
+      const { tenant, db, cfg } = await service.loadContext(req.params.slug);
+      return { data: await service.getClinic(tenant.id, db, cfg) };
     },
   );
 
@@ -129,12 +129,12 @@ export async function publicBookingRoutes(app: FastifyInstance): Promise<void> {
     },
     async (req) => {
       const { tenant, db, cfg } = await service.loadContext(req.params.slug);
-      const { manageToken, status } = await service.createBooking(tenant, db, cfg, {
+      const { manageToken, status, initPoint } = await service.createBooking(tenant, db, cfg, {
         ...req.body,
         ip: req.ip,
         userAgent: req.headers['user-agent'] ?? null,
       });
-      return { data: { status, manageToken } };
+      return { data: { status, manageToken, ...(initPoint ? { initPoint } : {}) } };
     },
   );
 

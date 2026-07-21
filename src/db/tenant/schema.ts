@@ -4,6 +4,7 @@ import {
   date,
   index,
   integer,
+  jsonb,
   numeric,
   pgTable,
   text,
@@ -42,6 +43,11 @@ export const treatments = pgTable('treatments', {
   // NULL = sin límite propio (solo acotado por las camillas).
   maxConcurrent: integer('max_concurrent'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  // Override de seña por tratamiento (pisa la política global de la clínica).
+  // NULL = heredar política global; fixed | percent | full
+  depositMode: text('deposit_mode'),
+  // Valor asociado al modo: monto en 'fixed', porcentaje (0-100) en 'percent'.
+  depositValue: numeric('deposit_value', { precision: 10, scale: 2 }),
 });
 
 export const clients = pgTable('clients', {
@@ -161,8 +167,10 @@ export const appointments = pgTable('appointments', {
   source: text('source').$type<'staff' | 'self_booking'>().default('staff').notNull(),
   // Flujo de aprobación de la auto-reserva. Los turnos del staff son 'approved'.
   // Los auto-reservados nacen 'pending' hasta que el staff los aprueba/rechaza.
+  // 'payment_pending' = HOLD de pay-to-book: ocupa el cupo hasta que se paga la
+  // seña (ahí pasa a 'approved') o vence (se libera el cupo).
   bookingStatus: text('booking_status')
-    .$type<'pending' | 'approved' | 'rejected'>()
+    .$type<'pending' | 'approved' | 'rejected' | 'payment_pending'>()
     .default('approved')
     .notNull(),
   // Cuándo se envió el recordatorio por email (NULL = no enviado). Idempotencia.
@@ -171,6 +179,13 @@ export const appointments = pgTable('appointments', {
   // que la agenda la muestre sin JOIN. none | confirmed | declined.
   confirmationStatus: text('confirmation_status').default('none').notNull(),
   confirmationAt: timestamp('confirmation_at', { withTimezone: true }),
+  // Estado de la seña denormalizado para mostrarlo en la agenda sin JOIN.
+  // none | pending | paid | refunded | expired
+  depositStatus: text('deposit_status').default('none').notNull(),
+  depositAmount: numeric('deposit_amount', { precision: 10, scale: 2 }),
+  // Cancelación limpia del turno (distinta de attendance='absent'/no-show): sale
+  // de la agenda y libera el cupo, pero conserva el registro y la seña cobrada.
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -218,6 +233,39 @@ export const appointmentPayments = pgTable('appointment_payments', {
   date: timestamptz('date').defaultNow().notNull(),
   notes: text('notes'),
 });
+
+// Ciclo de vida de cada seña generada para un turno. La plata cae en la cuenta
+// MP del tenant (OAuth Connect); esta tabla solo rastrea el estado. Al aprobarse
+// se registra además un appointment_payment (method='mercadopago') para que la
+// caja descuente el saldo automáticamente.
+export const appointmentDeposits = pgTable(
+  'appointment_deposits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appointmentId: uuid('appointment_id')
+      .references(() => appointments.id, { onDelete: 'cascade' })
+      .notNull(),
+    provider: text('provider').notNull(), // mercadopago | transfer | cash
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    // pending | approved | rejected | expired | cancelled | refunded
+    status: text('status').default('pending').notNull(),
+    mpPreferenceId: text('mp_preference_id'),
+    mpPaymentId: text('mp_payment_id'),
+    // "<tenantSchema>:<depositId>" — rutea el pago en el webhook sin contexto.
+    externalReference: text('external_reference').unique(),
+    initPoint: text('init_point'),
+    expiresAt: timestamptz('expires_at'),
+    paidAt: timestamptz('paid_at'),
+    refundedAt: timestamptz('refunded_at'),
+    refundAmount: numeric('refund_amount', { precision: 10, scale: 2 }),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    index('idx_appointment_deposits_appointment_id').on(t.appointmentId),
+    index('idx_appointment_deposits_mp_payment_id').on(t.mpPaymentId),
+    index('idx_appointment_deposits_status').on(t.status),
+  ],
+);
 
 export const packagePayments = pgTable('package_payments', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -458,6 +506,67 @@ export const bookingConsents = pgTable('booking_consents', {
   createdAt: timestamptz('created_at').defaultNow().notNull(),
 });
 
+// ── Ficha clínica configurable (anamnesis) ───────────────────────────────────
+// La plantilla define secciones y campos; cada cliente guarda respuestas por
+// field.key. Ver migración 0025 y el módulo client-records.
+
+export type RecordFieldType =
+  | 'text'
+  | 'textarea'
+  | 'number'
+  | 'date'
+  | 'boolean'
+  | 'select'
+  | 'multiselect';
+
+export interface RecordField {
+  key: string;
+  label: string;
+  type: RecordFieldType;
+  required?: boolean;
+  options?: string[]; // solo para select / multiselect
+}
+
+export interface RecordSection {
+  key: string;
+  label: string;
+  fields: RecordField[];
+}
+
+export interface TemplateDoc {
+  sections: RecordSection[];
+}
+
+export const clientRecordTemplates = pgTable('client_record_templates', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  sourcePreset: text('source_preset'),
+  schema: jsonb('schema').$type<TemplateDoc>().default({ sections: [] }).notNull(),
+  version: integer('version').default(1).notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamptz('created_at').defaultNow().notNull(),
+  updatedAt: timestamptz('updated_at').defaultNow().notNull(),
+});
+
+export const clientRecords = pgTable(
+  'client_records',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    clientId: uuid('client_id')
+      .references(() => clients.id, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    templateId: uuid('template_id').references(() => clientRecordTemplates.id, {
+      onDelete: 'set null',
+    }),
+    templateVersion: integer('template_version'),
+    data: jsonb('data').$type<Record<string, unknown>>().default({}).notNull(),
+    updatedAt: timestamptz('updated_at').defaultNow().notNull(),
+    updatedBy: uuid('updated_by'), // user UUID (schema global, sin FK)
+  },
+  (t) => [index('idx_client_records_client').on(t.clientId)],
+);
+
 export type Employee = typeof employees.$inferSelect;
 export type Treatment = typeof treatments.$inferSelect;
 export type Client = typeof clients.$inferSelect;
@@ -467,6 +576,7 @@ export type PackageTemplate = typeof packageTemplates.$inferSelect;
 export type PackageTemplateTreatment = typeof packageTemplateTreatments.$inferSelect;
 export type Appointment = typeof appointments.$inferSelect;
 export type AppointmentPayment = typeof appointmentPayments.$inferSelect;
+export type AppointmentDeposit = typeof appointmentDeposits.$inferSelect;
 export type PackagePayment = typeof packagePayments.$inferSelect;
 export type Product = typeof products.$inferSelect;
 export type ProductSale = typeof productSales.$inferSelect;
@@ -486,3 +596,5 @@ export type BookingManageToken = typeof bookingManageTokens.$inferSelect;
 export type BookingConsent = typeof bookingConsents.$inferSelect;
 export type TreatmentRoom = typeof treatmentRooms.$inferSelect;
 export type ClinicHours = typeof clinicHours.$inferSelect;
+export type ClientRecordTemplate = typeof clientRecordTemplates.$inferSelect;
+export type ClientRecord = typeof clientRecords.$inferSelect;

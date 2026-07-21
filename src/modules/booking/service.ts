@@ -59,6 +59,8 @@ function settingUpdatesFromBody(
     push('booking_pending_expiry_hours', String(body.pendingExpiryHours));
   if (body.autoblockNoshows !== undefined)
     push('booking_autoblock_noshows', String(body.autoblockNoshows));
+  if (body.depositRequired !== undefined)
+    push('booking_deposit_required', String(body.depositRequired));
   if (body.address !== undefined) push('booking_address', body.address);
   if (body.welcomeText !== undefined) push('booking_welcome_text', body.welcomeText);
   if (body.instagram !== undefined) push('booking_instagram', body.instagram);
