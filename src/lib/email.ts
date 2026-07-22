@@ -9,6 +9,20 @@ function getResend(): Resend | null {
   return new Resend(config.resendApiKey);
 }
 
+// Resend no expone un signal/timeout en su tipo público de request options (a
+// diferencia de los clientes de MP y WhatsApp, que sí aceptan AbortSignal en el
+// fetch), así que se acota por fuera: sin esto, un colgado de la API de Resend
+// retiene indefinidamente la conexión a Postgres que el job que envía el email
+// mantiene abierta (ver withJobLock en jobs/scheduler.ts).
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`Resend no respondió en ${ms}ms`)), ms),
+    ),
+  ]);
+}
+
 // ─── Template base ────────────────────────────────────────────────────────────
 
 const year = new Date().getFullYear();
@@ -73,14 +87,17 @@ async function sendEmail(
     log.warn({ to, subject }, 'Email no enviado: RESEND_API_KEY ausente');
     return;
   }
-  const { error } = await resend.emails.send({
-    from: config.emailFrom,
-    to,
-    subject,
-    html,
-    ...(opts?.replyTo ? { replyTo: opts.replyTo } : {}),
-    ...(opts?.attachments ? { attachments: opts.attachments } : {}),
-  });
+  const { error } = await withTimeout(
+    resend.emails.send({
+      from: config.emailFrom,
+      to,
+      subject,
+      html,
+      ...(opts?.replyTo ? { replyTo: opts.replyTo } : {}),
+      ...(opts?.attachments ? { attachments: opts.attachments } : {}),
+    }),
+    10_000,
+  );
   // Resend NO tira excepción ante un rechazo de la API: devuelve { error }. Sin
   // este chequeo, un envío fallido pasaría como exitoso (y el job no revertiría
   // el claim para reintentar).

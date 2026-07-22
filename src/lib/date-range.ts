@@ -60,6 +60,13 @@ export function resolveRange(
   return { from: from!, to: to! };
 }
 
+// Período inmediatamente anterior, del mismo largo, para comparar contra el
+// rango actual (ej. últimos 30 días vs los 30 previos). Ambos inclusive.
+export function previousRange(from: string, to: string): { from: string; to: string } {
+  const days = spanDays(from, to);
+  return { from: addDays(from, -days), to: addDays(from, -1) };
+}
+
 // One calendar day: [date, date + 1). date = 'YYYY-MM-DD'.
 export function dayRange(col: DateCol, date: string): SQL[] {
   return [sql`${col} >= ${date}::date`, sql`${col} < ${date}::date + 1`];

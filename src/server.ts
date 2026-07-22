@@ -248,6 +248,7 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
       const accessToken: string = (tokenRes.token as { access_token: string }).access_token;
 
       const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        signal: AbortSignal.timeout(10_000),
         headers: { Authorization: `Bearer ${accessToken}` },
       });
       const profile = (await profileRes.json()) as {

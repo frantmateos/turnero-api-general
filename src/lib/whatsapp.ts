@@ -242,8 +242,12 @@ interface GraphErrorBody {
 }
 
 async function postMessage(body: Record<string, unknown>): Promise<string> {
+  // Sin timeout, un colgado de la Graph API retiene indefinidamente la
+  // conexión a Postgres que el job de recordatorios mantiene abierta (ver
+  // withJobLock en jobs/scheduler.ts) — mismo patrón que mp.client.ts.
   const res = await fetch(`${GRAPH_API_BASE}/${config.whatsappPhoneNumberId}/messages`, {
     method: 'POST',
+    signal: AbortSignal.timeout(10_000),
     headers: {
       Authorization: `Bearer ${config.whatsappAccessToken}`,
       'Content-Type': 'application/json',
