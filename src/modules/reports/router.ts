@@ -3,17 +3,57 @@ import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { requireTenantDb } from '../../lib/auth.js';
 import { tenantGuard } from '../../lib/guards.js';
 import {
+  DemandResponse,
   EmployeeRankingResponse,
   FrequentClientsResponse,
   PendingCountsResponse,
   RangeQuery,
+  RetentionResponse,
   RevenueResponse,
+  SummaryResponse,
+  TimeseriesResponse,
   TreatmentRankingResponse,
 } from './schema.js';
 import * as service from './service.js';
 
 export async function reportsRoutes(app: FastifyInstance): Promise<void> {
   const r = app.withTypeProvider<TypeBoxTypeProvider>();
+
+  r.get(
+    '/reports/summary',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: RangeQuery, response: { 200: SummaryResponse } },
+    },
+    async (req) => ({ data: await service.summary(requireTenantDb(req), req.query) }),
+  );
+
+  r.get(
+    '/reports/timeseries',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: RangeQuery, response: { 200: TimeseriesResponse } },
+    },
+    async (req) => ({ data: await service.timeseries(requireTenantDb(req), req.query) }),
+  );
+
+  r.get(
+    '/reports/demand',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: RangeQuery, response: { 200: DemandResponse } },
+    },
+    async (req) => ({ data: await service.demand(requireTenantDb(req), req.query) }),
+  );
+
+  r.get(
+    '/reports/retention',
+    {
+      preHandler: tenantGuard,
+      schema: { querystring: RangeQuery, response: { 200: RetentionResponse } },
+    },
+    async (req) => ({ data: await service.retention(requireTenantDb(req), req.query) }),
+  );
 
   r.get(
     '/reports/revenue',

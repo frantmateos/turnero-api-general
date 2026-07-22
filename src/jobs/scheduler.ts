@@ -24,10 +24,25 @@ const EVERY_10_MIN = '*/10 * * * *';
 // Cada 15 min: concilia señas (webhook perdido) y expira links vencidos.
 const EVERY_15_MIN = '*/15 * * * *';
 
+// Tope de ejecución para un job corriendo bajo withJobLock. La conexión que
+// sostiene el advisory lock queda "reservada" para postgres.js durante toda la
+// corrida del job (ver abajo) — si el job se cuelga (ej. un fetch a una API
+// externa sin su propio timeout), esa conexión nunca vuelve al pool global y
+// termina afectando a todo lo demás que lo usa (login, registro, etc). Este
+// timeout es la red de seguridad para cuando a un job individual se le escapa
+// una llamada externa sin timeout propio.
+const JOB_EXECUTION_TIMEOUT_MS = 60_000;
+
 // Corre el job bajo un advisory lock de Postgres para que, con 2+ instancias
 // del API (o deploys solapados), cada job corra una sola vez. Se usa el lock
 // transaccional (xact) dentro de sql.begin: queda atado a UNA conexión y se
 // libera automáticamente al cerrar la transacción, incluso si el job crashea.
+//
+// Si fn() no resuelve dentro de JOB_EXECUTION_TIMEOUT_MS, Promise.race gana con
+// el timeout: sql.begin recibe un throw, hace ROLLBACK (libera el advisory lock
+// y la conexión vuelve al pool) y relanza el error, que scheduleCron ya loguea
+// con el nombre del job. El propio fn() sigue corriendo en segundo plano — este
+// timeout no lo cancela, solo evita que su conexión quede cautiva para siempre.
 async function withJobLock(name: string, fn: () => Promise<void>): Promise<void> {
   await sql.begin(async (tx) => {
     const [row] = await tx<[{ locked: boolean }]>`
@@ -37,7 +52,18 @@ async function withJobLock(name: string, fn: () => Promise<void>): Promise<void>
       log.info({ job: name }, 'Lock ocupado: otra instancia está corriendo el job');
       return;
     }
-    await fn();
+    await Promise.race([
+      fn(),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new Error(`Job "${name}" excedió el timeout de ejecución (${JOB_EXECUTION_TIMEOUT_MS}ms)`),
+            ),
+          JOB_EXECUTION_TIMEOUT_MS,
+        ),
+      ),
+    ]);
   });
 }
 
