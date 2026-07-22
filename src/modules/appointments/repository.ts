@@ -55,6 +55,9 @@ const appointmentSelection = {
     WHEN ${appointments.price} IS NULL THEN '0'
     ELSE GREATEST(0, ${appointments.price} - ${appointments.amountPaid})::text
   END`,
+  // Estado de la seña denormalizado (para el indicador visual en la agenda).
+  depositStatus: sql<'none' | 'pending' | 'paid' | 'refunded' | 'expired'>`${appointments.depositStatus}`,
+  depositAmount: appointments.depositAmount,
   price: appointments.price,
   notes: appointments.notes,
   packageId: appointments.packageId,

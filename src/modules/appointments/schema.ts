@@ -29,6 +29,15 @@ export const ReminderStatus = Type.Union([
   Type.Literal('failed'),
 ]);
 
+// Estado de la seña del turno (denormalizado en appointments para la agenda).
+export const DepositStatus = Type.Union([
+  Type.Literal('none'),
+  Type.Literal('pending'),
+  Type.Literal('paid'),
+  Type.Literal('refunded'),
+  Type.Literal('expired'),
+]);
+
 const PaymentMethod = Type.Union([
   Type.Literal('cash'),
   Type.Literal('transfer'),
@@ -60,6 +69,8 @@ const appointmentBaseProps = {
   price: Nullable(Money),
   amountPaid: Money,
   pendingBalance: Money,
+  depositStatus: DepositStatus,
+  depositAmount: Nullable(Money),
   notes: Nullable(Type.String()),
   packageId: Nullable(Type.String({ format: 'uuid' })),
   clientId: Nullable(Type.String({ format: 'uuid' })),
