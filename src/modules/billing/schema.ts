@@ -7,7 +7,7 @@ import { DataResponse, IsoDateTime, Nullable } from '../../lib/schemas.js';
 
 // `payerEmail` (opcional) es el email con el que el pagador va a completar el
 // checkout de MP — DEBE coincidir con el de su cuenta MP. Si no se envía, el
-// backend usa el email de la cuenta Kangu del usuario.
+// backend usa el email de la cuenta mikangu del usuario.
 export const SubscribeBody = Type.Object({
   payerEmail: Type.Optional(Type.String({ maxLength: 254 })),
 });

@@ -35,7 +35,7 @@ export const tenants = pgTable('tenants', {
   // alta nueva sin suscripción previa la pending va directo a mp_subscription_id.
   mpPendingSubscriptionId: text('mp_pending_subscription_id'),
   // Email de MP con el que se creó la pending en vuelo (puede diferir del email
-  // de Kangu). Se usa para saber si un reintento pide regenerar con otro email.
+  // de mikangu). Se usa para saber si un reintento pide regenerar con otro email.
   mpPendingPayerEmail: text('mp_pending_payer_email'),
   // Momento en que se creó la pending en curso (alta nueva o reemplazo). Lo usa
   // el cron de conciliación para sincronizar pendings viejas y abandonar las que

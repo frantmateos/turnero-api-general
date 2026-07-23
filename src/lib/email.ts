@@ -27,7 +27,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 const year = new Date().getFullYear();
 
-function template(content: string, brand = 'Kangu'): string {
+function template(content: string, brand = 'mikangu'): string {
   return `
 <!DOCTYPE html>
 <html lang="es">
@@ -48,7 +48,7 @@ function template(content: string, brand = 'Kangu'): string {
 
     <div style="padding:20px 40px;background:#fafafa;border-top:1px solid #f0f0f0;">
       <p style="margin:0;color:#aaa;font-size:12px;line-height:1.5;">
-        © ${year} Kangu &nbsp;·&nbsp;
+        © ${year} mikangu &nbsp;·&nbsp;
         <a href="${config.appUrl}" style="color:#7C3AED;text-decoration:none;">mikangu.com</a>
       </p>
     </div>
@@ -114,7 +114,7 @@ export async function sendPasswordResetEmail(email: string, token: string): Prom
   const link = `${config.appUrl}/recuperar-contrasena?token=${token}`;
   await sendEmail(
     email,
-    'Recuperar contraseña — Kangu',
+    'Recuperar contraseña — mikangu',
     template(`
       ${h2('Recuperar contraseña')}
       ${p('Recibimos un pedido para resetear la contraseña de tu cuenta. Si fuiste vos, hacé click acá:')}
@@ -138,7 +138,7 @@ export async function sendPaymentFailedEmail(
   const link = `${config.appUrl}/${tenantId}/settings/billing`;
   await sendEmail(
     email,
-    'No pudimos procesar tu pago — Kangu',
+    'No pudimos procesar tu pago — mikangu',
     template(`
       ${h2('Hubo un problema con tu último pago')}
       ${p(`Hola ${firstName}, no pudimos cobrar la cuota mensual de tu suscripción.`)}
@@ -163,7 +163,7 @@ export async function sendPaymentFinalNoticeEmail(
   const link = `${config.appUrl}/${tenantId}/settings/billing`;
   await sendEmail(
     email,
-    'Último aviso: tu acceso se suspende pronto — Kangu',
+    'Último aviso: tu acceso se suspende pronto — mikangu',
     template(`
       ${h2('Tu suscripción está por suspenderse')}
       ${p(`Hola ${firstName}, todavía no pudimos cobrar tu suscripción. Si no se regulariza, <strong>el acceso se suspende el ${deadline}</strong>.`)}
@@ -191,7 +191,7 @@ export async function sendCardExpiryReminderEmail(
   const link = `${config.appUrl}/${tenantId}/settings/billing`;
   await sendEmail(
     email,
-    'Tu tarjeta está por vencer — Kangu',
+    'Tu tarjeta está por vencer — mikangu',
     template(`
       ${h2('Tu tarjeta está por vencer')}
       ${p(`Hola ${firstName}, la tarjeta ${label || 'asociada a tu suscripción'} vence en <strong>${expiry}</strong>.`)}
@@ -218,7 +218,7 @@ export interface AppointmentReminderData {
 }
 
 // Recordatorio transaccional que se envía el día antes del turno. El remitente
-// global es Kangu, así que el nombre del consultorio va en el asunto/cuerpo y,
+// global es mikangu, así que el nombre del consultorio va en el asunto/cuerpo y,
 // si está configurado, el reply-to apunta al mail del consultorio para que el
 // paciente pueda responderle directamente.
 export async function sendAppointmentReminderEmail(
@@ -453,7 +453,7 @@ export async function sendBookingRequestToClinicEmail(
       ${tel}
       ${p(`Entrá a <a href="${data.manageUrl}" style="color:#7C3AED;">la agenda</a> para confirmarla o rechazarla.`)}
     `,
-      data.clinicName || 'Kangu',
+      data.clinicName || 'mikangu',
     ),
   );
 }
@@ -466,10 +466,10 @@ export async function sendTrialExpiringEmail(
   const plural = daysRemaining > 1 ? 's' : '';
   await sendEmail(
     email,
-    `Tu prueba gratuita vence en ${daysRemaining} día${plural} — Kangu`,
+    `Tu prueba gratuita vence en ${daysRemaining} día${plural} — mikangu`,
     template(`
       ${h2('Tu período de prueba está por vencer')}
-      ${p(`Hola ${firstName}, te quedan <strong>${daysRemaining} día${plural}</strong> de prueba gratuita en Kangu.`)}
+      ${p(`Hola ${firstName}, te quedan <strong>${daysRemaining} día${plural}</strong> de prueba gratuita en mikangu.`)}
       ${p('Para seguir usando el sistema sin interrupciones, activá tu plan.')}
       ${btn(`${config.appUrl}/planes`, 'Ver planes y precios')}
       ${small('Tus datos están seguros — no se borran si el trial vence.')}

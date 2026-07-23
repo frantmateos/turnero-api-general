@@ -38,7 +38,7 @@ function isValidEmail(email: string): boolean {
 export type PendingResult = { status: 'pending' | 'active'; initPoint?: string };
 
 // Resuelve el email del pagador para MP. El pagador puede indicar un email
-// distinto al de su cuenta Kangu (es el email con el que va a completar el
+// distinto al de su cuenta mikangu (es el email con el que va a completar el
 // checkout de MP y DEBE coincidir); si no indica ninguno, usamos el de su
 // cuenta. Se valida el formato en ambos casos.
 async function resolvePayerEmail(payerEmailInput: string | undefined, userId: string): Promise<string> {
@@ -132,7 +132,7 @@ async function ensurePending(
 // por webhook; el acceso se habilita al pasar la suscripción a `active`.
 //
 // `payerEmail` (opcional) es el email con el que el pagador va a completar el
-// checkout de MP (puede diferir de su email de Kangu, pero DEBE coincidir con el
+// checkout de MP (puede diferir de su email de mikangu, pero DEBE coincidir con el
 // que use en MP); si no se indica, se usa el de su cuenta.
 //
 // Casos cubiertos con el mismo endpoint:

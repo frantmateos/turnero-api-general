@@ -147,7 +147,7 @@ async function mpFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 // `payer_email` es OBLIGATORIO y MP exige que el email con el que el pagador
 // complete el checkout (logueado o como invitado) coincida exactamente con este
 // valor; si no coincide, MP cancela. Por eso el email lo indica el propio
-// pagador (puede diferir del email de su cuenta Kangu).
+// pagador (puede diferir del email de su cuenta mikangu).
 //
 // Doc oficial (verificado):
 //   https://www.mercadopago.com.ar/developers/en/reference/subscriptions/_preapproval/post
@@ -162,7 +162,7 @@ export async function createPendingSubscription(
     // la request se reintenta (timeout/red).
     headers: { 'X-Idempotency-Key': randomUUID() },
     body: JSON.stringify({
-      reason: 'Kangu - Plan mensual',
+      reason: 'mikangu - Plan mensual',
       auto_recurring: {
         frequency: 1,
         frequency_type: 'months',
