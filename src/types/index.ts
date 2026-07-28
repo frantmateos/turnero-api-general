@@ -6,6 +6,10 @@ export interface JwtPayload {
   tenantId: string;
   role: string;
   emailVerified: boolean;
+  // Presente solo en tokens de propósito acotado (desbloqueo de secciones
+  // sensibles, ver lib/section-lock.ts). Un token con scope NO es un token de
+  // sesión: `authenticate` lo rechaza.
+  scope?: string;
 }
 
 declare module '@fastify/jwt' {

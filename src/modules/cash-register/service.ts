@@ -207,7 +207,15 @@ function toExpenseResponse(e: CashExpense) {
   };
 }
 
-async function buildState(db: TenantDb, cashRegister: CashRegister | undefined) {
+// `unlocked` = el request puede ver los totales del día (ver lib/section-lock).
+// Con el candado cerrado el estado viaja sin `summary`: el detalle operativo
+// (movimientos, pendientes, egresos) sigue disponible para poder cobrar, pero
+// los totales agregados no salen del backend.
+async function buildState(
+  db: TenantDb,
+  cashRegister: CashRegister | undefined,
+  unlocked: boolean,
+) {
   if (!cashRegister) {
     return {
       open: false,
@@ -222,12 +230,14 @@ async function buildState(db: TenantDb, cashRegister: CashRegister | undefined) 
 
   const [summary, apptRows, saleRows, pkgRows, pendingAppts, pendingSalesRows, expenses] =
     await Promise.all([
-      computeSummary(
-        db,
-        cashRegister.date,
-        Number(cashRegister.openingBalance),
-        cashRegister.closingBalance === null ? null : Number(cashRegister.closingBalance),
-      ),
+      unlocked
+        ? computeSummary(
+            db,
+            cashRegister.date,
+            Number(cashRegister.openingBalance),
+            cashRegister.closingBalance === null ? null : Number(cashRegister.closingBalance),
+          )
+        : null,
       repo.feedAppointments(db, cashRegister.date),
       repo.feedSales(db, cashRegister.date),
       repo.feedPackages(db, cashRegister.date),
@@ -265,14 +275,19 @@ async function buildState(db: TenantDb, cashRegister: CashRegister | undefined) 
 }
 
 // localDate: 'YYYY-MM-DD' sent by the client in their local timezone.
-export async function todayStatus(db: TenantDb, localDate: string) {
-  return buildState(db, await repo.findByDate(db, localDate));
+export async function todayStatus(db: TenantDb, localDate: string, unlocked: boolean) {
+  return buildState(db, await repo.findByDate(db, localDate), unlocked);
 }
 
-export async function statusByDate(db: TenantDb, date: string, localDate: string) {
+export async function statusByDate(
+  db: TenantDb,
+  date: string,
+  localDate: string,
+  unlocked: boolean,
+) {
   if (date > localDate)
     throw Errors.badRequest('No se puede consultar una fecha futura', 'FUTURE_DATE');
-  return buildState(db, await repo.findByDate(db, date));
+  return buildState(db, await repo.findByDate(db, date), unlocked);
 }
 
 export async function open(
@@ -280,6 +295,7 @@ export async function open(
   body: Static<typeof OpenCashRegisterBody>,
   userId: string,
   log: FastifyBaseLogger,
+  unlocked: boolean,
 ) {
   const existing = await repo.findByDate(db, body.date!);
   if (existing) {
@@ -293,7 +309,7 @@ export async function open(
     openedById: userId,
   });
   log.info({ cashRegisterId: cashRegister.id, date: body.date }, 'Caja abierta');
-  return buildState(db, cashRegister);
+  return buildState(db, cashRegister, unlocked);
 }
 
 export async function close(
@@ -301,6 +317,7 @@ export async function close(
   body: Static<typeof CloseCashRegisterBody>,
   userId: string,
   log: FastifyBaseLogger,
+  unlocked: boolean,
 ) {
   const cashRegister = await repo.findByDate(db, body.date!);
   if (!cashRegister)
@@ -314,7 +331,7 @@ export async function close(
     closedById: userId,
   });
   log.info({ cashRegisterId: cashRegister.id, date: body.date }, 'Caja cerrada');
-  return buildState(db, closed!);
+  return buildState(db, closed!, unlocked);
 }
 
 export async function reopenToday(
@@ -323,6 +340,7 @@ export async function reopenToday(
   userId: string,
   role: string,
   log: FastifyBaseLogger,
+  unlocked: boolean,
 ) {
   if (role !== 'owner' && role !== 'admin') {
     throw Errors.forbidden('Solo owner o admin pueden reabrir la caja', 'INSUFFICIENT_ROLE');
@@ -337,7 +355,7 @@ export async function reopenToday(
   const note = `${cashRegister.closingNotes ? `${cashRegister.closingNotes}\n` : ''}${mark}`;
   const reopened = await repo.reopen(db, cashRegister.id, note);
   log.info({ cashRegisterId: cashRegister.id, date: localDate }, 'Caja reabierta');
-  return buildState(db, reopened!);
+  return buildState(db, reopened!, unlocked);
 }
 
 export interface HistoryDayResult {

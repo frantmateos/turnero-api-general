@@ -144,3 +144,24 @@ export const PendingCountsResponse = DataResponse(
     pendingClients: Type.Integer(),
   }),
 );
+
+// ── Candado de secciones sensibles (ver lib/section-lock.ts) ─────────────────
+
+export const UnlockBody = Type.Object({
+  password: Type.String({ minLength: 1, maxLength: 200 }),
+});
+
+// `locked: false` = el tenant no tiene contraseña cargada; el front no muestra
+// el candado. `token` solo viene cuando hubo desbloqueo efectivo.
+export const LockStatusResponse = DataResponse(
+  Type.Object({
+    locked: Type.Boolean(),
+  }),
+);
+
+export const UnlockResponse = DataResponse(
+  Type.Object({
+    token: Type.String(),
+    expiresInMinutes: Type.Integer(),
+  }),
+);

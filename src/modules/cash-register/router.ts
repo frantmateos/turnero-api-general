@@ -2,7 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { Type } from '@sinclair/typebox';
 import { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { requireTenantDb, resolveLocalDate } from '../../lib/auth.js';
-import { tenantGuard } from '../../lib/guards.js';
+import { sensitiveGuard, tenantGuard } from '../../lib/guards.js';
+import { isUnlocked } from '../../lib/section-lock.js';
 import { ErrorResponse } from '../../lib/schemas.js';
 import {
   CashRegisterStateResponse,
@@ -26,13 +27,20 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
   r.get(
     '/cash-register/today',
     { preHandler: tenantGuard, schema: { querystring: TodayQuery, response: { 200: CashRegisterStateResponse } } },
-    async (req) => ({ data: await service.todayStatus(requireTenantDb(req), await resolveLocalDate(req, req.query.date)) }),
+    async (req) => ({
+      data: await service.todayStatus(
+        requireTenantDb(req),
+        await resolveLocalDate(req, req.query.date),
+        isUnlocked(req),
+      ),
+    }),
   );
 
+  // El historial es todo totales por día: se bloquea entero.
   r.get(
     '/cash-register/history',
     {
-      preHandler: tenantGuard,
+      preHandler: sensitiveGuard,
       schema: { querystring: HistoryQuery, response: { 200: HistoryResponse } },
     },
     async (req) => ({ data: await service.history(requireTenantDb(req), req.query.month) }),
@@ -49,7 +57,12 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.statusByDate(requireTenantDb(req), req.params.date, await resolveLocalDate(req, req.query.date)),
+      data: await service.statusByDate(
+        requireTenantDb(req),
+        req.params.date,
+        await resolveLocalDate(req, req.query.date),
+        isUnlocked(req),
+      ),
     }),
   );
 
@@ -63,7 +76,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.open(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId, req.log),
+      data: await service.open(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId, req.log, isUnlocked(req)),
     }),
   );
 
@@ -77,7 +90,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.close(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId, req.log),
+      data: await service.close(requireTenantDb(req), { ...req.body, date: await resolveLocalDate(req, req.body.date) }, req.user.userId, req.log, isUnlocked(req)),
     }),
   );
 
@@ -91,7 +104,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.reopenToday(requireTenantDb(req), await resolveLocalDate(req, req.query.date), req.user.userId, req.user.role, req.log),
+      data: await service.reopenToday(requireTenantDb(req), await resolveLocalDate(req, req.query.date), req.user.userId, req.user.role, req.log, isUnlocked(req)),
     }),
   );
 

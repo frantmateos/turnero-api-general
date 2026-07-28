@@ -70,6 +70,11 @@ export async function authenticate(req: FastifyRequest, _reply: FastifyReply): P
   } catch {
     throw new AppError(401, 'UNAUTHORIZED', 'Token inválido o ausente');
   }
+  // Los tokens de propósito acotado (desbloqueo de secciones) van firmados con
+  // el mismo secreto: sin este chequeo servirían como token de sesión.
+  if (req.user.scope) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Token inválido o ausente');
+  }
   if (!(await isUserActive(req.user.userId))) {
     throw new AppError(401, 'USER_INACTIVE', 'La cuenta no está activa');
   }

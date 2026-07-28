@@ -1,0 +1,1 @@
+ALTER TABLE "tenants" ADD COLUMN "reports_password" text;

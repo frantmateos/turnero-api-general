@@ -55,6 +55,13 @@ export const tenants = pgTable('tenants', {
   // del período ya pagado). Mientras subscriptionStatus='canceled' y esta fecha es
   // futura, el tenant sigue activo; el job de expiración lo desactiva al vencer.
   subscriptionEndsAt: timestamptz('subscription_ends_at'),
+  // Contraseña que protege las secciones sensibles (reportes + totales de caja).
+  // Se carga manualmente en la DB, caso por caso: no hay UI para setearla. NULL
+  // (el default) = sin candado, el tenant ve todo como siempre. Es un secreto
+  // compartido del consultorio, NO una credencial de usuario: por eso vive acá y
+  // no en `users`, y por eso NO se hashea (decisión explícita del dueño para
+  // poder cargarla con un UPDATE directo). Nunca se devuelve por la API.
+  reportsPassword: text('reports_password'),
   trialReminderSentAt: timestamptz('trial_reminder_sent_at'),
   // Claim del email inmediato de pago rechazado (dunning): evita reenviarlo en
   // cada reintento de MP. Se limpia al recuperar el pago (volver a active).
