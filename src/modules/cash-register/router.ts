@@ -104,7 +104,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req) => ({
-      data: await service.reopenToday(requireTenantDb(req), await resolveLocalDate(req, req.query.date), req.user.userId, req.user.role, req.log, isUnlocked(req)),
+      data: await service.reopenToday(requireTenantDb(req), await resolveLocalDate(req, req.query.date), req.user.userId, req.log, isUnlocked(req)),
     }),
   );
 
@@ -153,7 +153,7 @@ export async function cashRegisterRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req, reply) => {
-      await service.deleteExpense(requireTenantDb(req), req.params.id, req.user.role);
+      await service.deleteExpense(requireTenantDb(req), req.params.id);
       return reply.status(204).send(null);
     },
   );

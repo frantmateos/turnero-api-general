@@ -40,20 +40,20 @@ export function verifyPassword(plain: string, hash: string): Promise<boolean> {
   return bcrypt.compare(plain, hash);
 }
 
-// Cache corta del estado "activo" de cada usuario. Evita pegarle a la DB en cada
-// request pero acota la ventana en la que un usuario desactivado sigue operando
-// con un access token vivo (a lo sumo USER_ACTIVE_TTL_MS).
+// Cache corta del estado de cada usuario (activo + rol). Evita pegarle a la DB
+// en cada request pero acota la ventana en la que un usuario desactivado o
+// degradado sigue operando con un access token vivo (a lo sumo USER_ACTIVE_TTL_MS).
 const USER_ACTIVE_TTL_MS = 30_000;
-const activeCache = new Map<string, { active: boolean; expiresAt: number }>();
+const activeCache = new Map<string, { active: boolean; role: string; expiresAt: number }>();
 
-async function isUserActive(userId: string): Promise<boolean> {
+async function loadUserState(userId: string): Promise<{ active: boolean; role: string }> {
   const cached = activeCache.get(userId);
-  if (cached && cached.expiresAt > Date.now()) return cached.active;
+  if (cached && cached.expiresAt > Date.now()) return cached;
 
   const user = await findUserById(userId);
-  const active = !!user && user.active;
-  activeCache.set(userId, { active, expiresAt: Date.now() + USER_ACTIVE_TTL_MS });
-  return active;
+  const state = { active: !!user && user.active, role: user?.role ?? '' };
+  activeCache.set(userId, { ...state, expiresAt: Date.now() + USER_ACTIVE_TTL_MS });
+  return state;
 }
 
 // Invalida la cache de estado de un usuario (llamar al desactivarlo).
@@ -75,9 +75,14 @@ export async function authenticate(req: FastifyRequest, _reply: FastifyReply): P
   if (req.user.scope) {
     throw new AppError(401, 'UNAUTHORIZED', 'Token inválido o ausente');
   }
-  if (!(await isUserActive(req.user.userId))) {
+  const state = await loadUserState(req.user.userId);
+  if (!state.active) {
     throw new AppError(401, 'USER_INACTIVE', 'La cuenta no está activa');
   }
+  // El rol manda desde la DB, no desde el JWT: si un admin cambia el rol de
+  // alguien, el cambio aplica en ≤30s en vez de esperar a que expire su access
+  // token (15 min) — o para siempre, si el usuario nunca refresca.
+  req.user.role = state.role;
   // Liga userId/role a todos los logs de este request (incluido el de respuesta).
   req.log = req.log.child({ userId: req.user.userId, role: req.user.role });
 }

@@ -66,3 +66,18 @@ export const ResetPasswordBody = Type.Object({
 
 export const ResetPasswordResponse = DataResponse(Type.Object({ ok: Type.Boolean() }));
 
+export const InviteTokenParam = Type.Object({ token: Type.String({ minLength: 1 }) });
+
+export const InviteResponse = DataResponse(
+  Type.Object({
+    email: Type.String(),
+    firstName: Type.String(),
+    clinicName: Type.String(),
+  }),
+);
+
+export const AcceptInviteBody = Type.Object({
+  token: Type.String({ minLength: 1 }),
+  password: Type.String({ minLength: 8 }),
+});
+

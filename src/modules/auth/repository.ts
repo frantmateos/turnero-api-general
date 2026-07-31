@@ -47,6 +47,7 @@ export async function insertOwner(input: {
 export async function updateUser(
   id: string,
   patch: Partial<{
+    active: boolean;
     emailVerified: boolean;
     emailVerificationToken: string | null;
     emailVerificationExpiresAt: Date | null;
@@ -54,6 +55,7 @@ export async function updateUser(
     passwordResetToken: string | null;
     passwordResetExpiresAt: Date | null;
     googleId: string;
+    role: string;
   }>,
 ): Promise<User> {
   const [updated] = await db.update(users).set(patch).where(eq(users.id, id)).returning();

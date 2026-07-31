@@ -81,7 +81,7 @@ export const users = pgTable('users', {
   tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'cascade' }),
   email: text('email').unique().notNull(),
   passwordHash: text('password_hash'),
-  role: text('role').notNull(), // owner | admin | receptionist
+  role: text('role').notNull(), // owner | admin | staff (ver lib/permissions.ts)
   firstName: text('first_name').notNull(),
   lastName: text('last_name').notNull(),
   active: boolean('active').default(true).notNull(),

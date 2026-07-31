@@ -1,7 +1,8 @@
 import * as nodeCrypto from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Static } from '@sinclair/typebox';
-import { hashPassword, verifyPassword } from '../../lib/auth.js';
+import { hashPassword, invalidateUserActiveCache, verifyPassword } from '../../lib/auth.js';
 import { AppError, Errors } from '../../lib/errors.js';
 import { sendPasswordResetEmail } from '../../lib/email.js';
 import {
@@ -24,8 +25,16 @@ import type { RegisterTenantBody } from './schema.js';
 // El token de reset se guarda hasheado: si la DB se filtra (backup, dump de
 // logs, SQLi en otro lado), un token pendiente no permite tomar la cuenta.
 // El token plano solo viaja en el email.
-function hashResetToken(token: string): string {
+export function hashResetToken(token: string): string {
   return nodeCrypto.createHash('sha256').update(token).digest('hex');
+}
+
+// Un usuario invitado que todavía no aceptó: la fila ya existe (con su tenant y
+// su rol) pero sin contraseña y desactivada, así que no puede loguearse. El
+// token de invitación reusa las columnas de reset (mismo modelo: token hasheado
+// + vencimiento), por eso no hace falta una tabla `invitations`.
+export function isPendingInvite(user: User): boolean {
+  return !user.active && !user.passwordHash && !!user.tenantId;
 }
 
 export async function login(
@@ -197,12 +206,17 @@ async function provisionGoogleTenant(
 //    cuenta local existente (secuestro de cuenta) — el hueco que marcó la
 //    auditoría de seguridad.
 // 3) Sin match: se provisiona un tenant nuevo (el email ya está verificado).
+//
+// Caso invitación: si el email verificado por Google coincide con una invitación
+// pendiente, el alta se completa acá mismo — que Google confirme ese email es la
+// misma prueba de titularidad que da el link del mail, así que el invitado puede
+// entrar con Google sin pasar por el formulario de contraseña.
 export async function resolveGoogleUser(
   profile: GoogleProfile,
   log: FastifyBaseLogger,
 ): Promise<User> {
   const byGoogleId = await findUserByGoogleId(profile.sub);
-  if (byGoogleId) return byGoogleId;
+  if (byGoogleId) return ensureActive(byGoogleId);
 
   if (!profile.emailVerified) {
     throw new AppError(
@@ -214,6 +228,8 @@ export async function resolveGoogleUser(
 
   const byEmail = await findUserByEmail(profile.email);
   if (byEmail) {
+    if (isPendingInvite(byEmail)) return acceptInviteWithGoogle(byEmail, profile.sub, log);
+    ensureActive(byEmail);
     if (!byEmail.googleId) {
       log.info({ userId: byEmail.id }, 'Vinculando google_id a cuenta existente');
       return updateUser(byEmail.id, { googleId: profile.sub });
@@ -222,6 +238,35 @@ export async function resolveGoogleUser(
   }
 
   return provisionGoogleTenant(profile, log);
+}
+
+// Una cuenta dada de baja no debe poder abrir sesión por Google. Sin esto el
+// callback le setea la cookie y recién falla en el primer request autenticado.
+function ensureActive(user: User): User {
+  if (!user.active) {
+    throw new AppError(403, 'USER_INACTIVE', 'La cuenta no está activa');
+  }
+  return user;
+}
+
+async function acceptInviteWithGoogle(
+  user: User,
+  googleId: string,
+  log: FastifyBaseLogger,
+): Promise<User> {
+  if (!user.passwordResetExpiresAt || user.passwordResetExpiresAt < new Date()) {
+    throw new AppError(410, 'INVITE_EXPIRED', 'La invitación expiró. Pedí una nueva.');
+  }
+  const updated = await updateUser(user.id, {
+    googleId,
+    active: true,
+    emailVerified: true,
+    passwordResetToken: null,
+    passwordResetExpiresAt: null,
+  });
+  invalidateUserActiveCache(user.id);
+  log.info({ userId: user.id, tenantId: user.tenantId }, 'Invitación aceptada con Google');
+  return updated;
 }
 
 export async function forgotPassword(email: string, log: FastifyBaseLogger): Promise<void> {
@@ -263,6 +308,52 @@ export async function resetPassword(
   log.info({ userId: user.id }, 'Contraseña restablecida');
 }
 
+
+// Resuelve la invitación detrás de un token para poder pintar la pantalla de
+// alta (a quién invitaron y a qué consultorio). No devuelve nada sensible.
+export async function getInvite(
+  token: string,
+): Promise<{ email: string; firstName: string; clinicName: string }> {
+  const user = await findUserByPasswordResetToken(hashResetToken(token));
+  if (!user || !isPendingInvite(user)) {
+    throw new AppError(404, 'INVITE_NOT_FOUND', 'Invitación inválida o ya utilizada');
+  }
+  if (!user.passwordResetExpiresAt || user.passwordResetExpiresAt < new Date()) {
+    throw new AppError(410, 'INVITE_EXPIRED', 'La invitación expiró. Pedí una nueva.');
+  }
+  const [tenant] = await db
+    .select({ name: tenants.name })
+    .from(tenants)
+    .where(eq(tenants.id, user.tenantId!))
+    .limit(1);
+  return { email: user.email, firstName: user.firstName, clinicName: tenant?.name ?? '' };
+}
+
+// Cierra el alta de un invitado: fija su contraseña y activa la cuenta. Deja el
+// email como verificado porque el link llegó a esa casilla.
+export async function acceptInvite(
+  token: string,
+  password: string,
+  log: FastifyBaseLogger,
+): Promise<User> {
+  const user = await findUserByPasswordResetToken(hashResetToken(token));
+  if (!user || !isPendingInvite(user)) {
+    throw new AppError(404, 'INVITE_NOT_FOUND', 'Invitación inválida o ya utilizada');
+  }
+  if (!user.passwordResetExpiresAt || user.passwordResetExpiresAt < new Date()) {
+    throw new AppError(410, 'INVITE_EXPIRED', 'La invitación expiró. Pedí una nueva.');
+  }
+  const updated = await updateUser(user.id, {
+    passwordHash: await hashPassword(password),
+    active: true,
+    emailVerified: true,
+    passwordResetToken: null,
+    passwordResetExpiresAt: null,
+  });
+  invalidateUserActiveCache(user.id);
+  log.info({ userId: user.id, tenantId: user.tenantId }, 'Invitación aceptada');
+  return updated;
+}
 
 export async function getMe(userId: string): Promise<User> {
   const user = await findUserById(userId);

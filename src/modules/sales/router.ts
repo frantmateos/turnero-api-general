@@ -95,7 +95,6 @@ export async function salesRoutes(app: FastifyInstance): Promise<void> {
       await service.deleteSale(
         requireTenantDb(req),
         req.params.id,
-        req.user.role,
         await resolveLocalDate(req, undefined),
         req.log,
       );

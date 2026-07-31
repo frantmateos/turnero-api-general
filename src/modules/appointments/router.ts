@@ -142,8 +142,7 @@ export async function appointmentsRoutes(app: FastifyInstance): Promise<void> {
         requireTenantDb(req),
         req.params.id,
         req.params.paymentId,
-        req.user.role,
-        await resolveLocalDate(req, undefined),
+                await resolveLocalDate(req, undefined),
         req.log,
       );
       return reply.status(204).send(null);

@@ -120,14 +120,9 @@ export async function recordPayment(
 export async function deleteSale(
   db: TenantDb,
   saleId: string,
-  role: string,
   localDate: string,
   log: FastifyBaseLogger,
 ): Promise<void> {
-  if (role !== 'owner' && role !== 'admin') {
-    throw Errors.forbidden('Solo owner o admin pueden anular ventas', 'INSUFFICIENT_ROLE');
-  }
-
   const [, sale] = await Promise.all([
     ensureCashRegisterOpenToday(db, localDate),
     repo.findSaleForDelete(db, saleId),

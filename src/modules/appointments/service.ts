@@ -256,14 +256,9 @@ export async function deletePayment(
   db: TenantDb,
   appointmentId: string,
   paymentId: string,
-  role: string,
   localDate: string,
   log: FastifyBaseLogger,
 ) {
-  if (role !== 'owner' && role !== 'admin') {
-    throw Errors.forbidden('Solo owner o admin pueden eliminar cobros', 'INSUFFICIENT_ROLE');
-  }
-
   const [, payment] = await Promise.all([
     ensureCashRegisterOpenToday(db, localDate),
     repo.findPaymentById(db, paymentId),

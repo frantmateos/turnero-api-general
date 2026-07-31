@@ -338,13 +338,9 @@ export async function reopenToday(
   db: TenantDb,
   localDate: string,
   userId: string,
-  role: string,
   log: FastifyBaseLogger,
   unlocked: boolean,
 ) {
-  if (role !== 'owner' && role !== 'admin') {
-    throw Errors.forbidden('Solo owner o admin pueden reabrir la caja', 'INSUFFICIENT_ROLE');
-  }
   const cashRegister = await repo.findByDate(db, localDate);
   if (!cashRegister)
     throw Errors.conflict('No hay caja para hoy', 'CASH_REGISTER_NOT_OPEN');
@@ -452,10 +448,7 @@ export async function listExpenses(db: TenantDb, date: string) {
   }));
 }
 
-export async function deleteExpense(db: TenantDb, id: string, role: string) {
-  if (role !== 'owner' && role !== 'admin') {
-    throw Errors.forbidden('Solo owner o admin pueden eliminar egresos', 'INSUFFICIENT_ROLE');
-  }
+export async function deleteExpense(db: TenantDb, id: string) {
   const [expense, cashRegister] = await Promise.all([
     repo.findExpenseById(db, id),
     repo.findToday(db),

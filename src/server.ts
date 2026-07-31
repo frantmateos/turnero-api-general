@@ -44,6 +44,7 @@ import { whatsappWebhookRoutes } from './modules/reminders/webhook.js';
 import { remindersRoutes } from './modules/reminders/router.js';
 import { mpConnectRoutes, mpConnectPublicRoutes } from './modules/mp-connect/router.js';
 import { depositsRoutes } from './modules/deposits/router.js';
+import { usersRoutes } from './modules/users/router.js';
 import { mpDepositsWebhookRoutes } from './modules/deposits/webhook.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
@@ -209,6 +210,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           await tenantInstance.register(teamMembersRoutes);
           await tenantInstance.register(galleryRoutes);
           await tenantInstance.register(testimonialsRoutes);
+          await tenantInstance.register(usersRoutes);
         },
         { prefix: '/:tenantId' },
       );
@@ -281,10 +283,13 @@ async function registerGoogleOAuth(app: FastifyInstance): Promise<void> {
       return reply.redirect(`${config.appUrl}/${user.tenantId}/agenda`);
     } catch (err) {
       req.log.error({ err, module: 'google-oauth' }, 'Error en callback de Google OAuth');
+      const OAUTH_ERROR_REASONS: Record<string, string> = {
+        GOOGLE_EMAIL_NOT_VERIFIED: 'email_not_verified',
+        USER_INACTIVE: 'user_inactive',
+        INVITE_EXPIRED: 'invite_expired',
+      };
       const reason =
-        err instanceof AppError && err.code === 'GOOGLE_EMAIL_NOT_VERIFIED'
-          ? 'email_not_verified'
-          : 'oauth_failed';
+        (err instanceof AppError && OAUTH_ERROR_REASONS[err.code]) || 'oauth_failed';
       return reply.redirect(`${config.appUrl}/login?error=${reason}`);
     }
   });

@@ -11,6 +11,8 @@ import { issueRefresh } from '../../lib/token-store.js';
 import { ErrorResponse } from '../../lib/schemas.js';
 import type { User } from '../../db/global/schema.js';
 import {
+  acceptInvite,
+  getInvite,
   getMe,
   login,
   logout,
@@ -20,7 +22,10 @@ import {
   resetPassword,
 } from './service.js';
 import {
+  AcceptInviteBody,
   ForgotPasswordBody,
+  InviteResponse,
+  InviteTokenParam,
   ForgotPasswordResponse,
   LoginBody,
   LoginResponse,
@@ -129,6 +134,37 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       await resetPassword(req.body.token, req.body.newPassword, req.log);
       return { data: { ok: true } };
+    },
+  );
+
+  r.get(
+    '/auth/invite/:token',
+    {
+      config: { rateLimit: { max: 20, timeWindow: '10 minutes' } },
+      schema: {
+        params: InviteTokenParam,
+        response: { 200: InviteResponse, 404: ErrorResponse, 410: ErrorResponse },
+      },
+    },
+    async (req) => ({ data: await getInvite(req.params.token) }),
+  );
+
+  // Aceptar la invitación deja al usuario logueado directo: el link del mail ya
+  // probó que la casilla es suya, mandarlo de nuevo al login sería un paso al pedo.
+  r.post(
+    '/auth/accept-invite',
+    {
+      config: { rateLimit: { max: 10, timeWindow: '10 minutes' } },
+      schema: {
+        body: AcceptInviteBody,
+        response: { 200: LoginResponse, 404: ErrorResponse, 410: ErrorResponse },
+      },
+    },
+    async (req, reply) => {
+      const user = await acceptInvite(req.body.token, req.body.password, req.log);
+      const accessToken = await signAccess(reply, user);
+      setRefreshCookie(reply, await issueRefresh(user.id));
+      return { data: { accessToken, token: accessToken, user: toPublic(user) } };
     },
   );
 

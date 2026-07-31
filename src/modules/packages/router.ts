@@ -259,8 +259,7 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
       await service.deletePayment(
         requireTenantDb(req),
         req.params.paymentId,
-        req.user.role,
-        await resolveLocalDate(req, undefined),
+                await resolveLocalDate(req, undefined),
         req.log,
       );
       return reply.status(204).send(null);
@@ -285,8 +284,7 @@ export async function packagesRoutes(app: FastifyInstance): Promise<void> {
       data: await service.deletePayment(
         requireTenantDb(req),
         req.params.paymentId,
-        req.user.role,
-        await resolveLocalDate(req, undefined),
+                await resolveLocalDate(req, undefined),
         req.log,
         req.params.id,
       ),

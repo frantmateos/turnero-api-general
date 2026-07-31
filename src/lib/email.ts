@@ -476,3 +476,25 @@ export async function sendTrialExpiringEmail(
     `),
   );
 }
+
+// ─── Invitación a un consultorio ─────────────────────────────────────────────
+
+// El link lleva el token plano (mismo modelo que el reset): en la DB solo vive
+// su sha256. Vence en 7 días — es un alta, no una recuperación urgente.
+export async function sendInviteEmail(
+  email: string,
+  data: { token: string; firstName: string; clinicName: string; roleLabel: string },
+): Promise<void> {
+  const link = `${config.appUrl}/aceptar-invitacion?token=${data.token}`;
+  await sendEmail(
+    email,
+    `Te invitaron a ${data.clinicName} — mikangu`,
+    template(`
+      ${h2(`Te sumaron a ${data.clinicName}`)}
+      ${p(`Hola ${data.firstName}, te invitaron a usar la agenda de <strong>${data.clinicName}</strong> en mikangu con el rol de <strong>${data.roleLabel}</strong>.`)}
+      ${p('Creá tu acceso para empezar (podés usar tu cuenta de Google o una contraseña):')}
+      ${btn(link, 'Aceptar invitación')}
+      ${small('Este link expira en <strong>7 días</strong>. Si no esperabas esta invitación, ignorá este email.')}
+    `),
+  );
+}
